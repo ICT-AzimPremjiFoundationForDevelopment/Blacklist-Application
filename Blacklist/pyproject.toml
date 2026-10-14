@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "namematch"
+version = "0.2.0"
+description = "Match new admissions against a reference blacklist and queue candidates for human review."
+requires-python = ">=3.11"
+
+# The engine itself needs only pandas/openpyxl to read and write workbooks.
+# rapidfuzz is listed here rather than left optional because the pure-Python
+# fallback in similarity.py is ~50x slower, and a web request waiting on a run
+# is not the place to discover that.
+dependencies = [
+    "pandas>=2.2",
+    "openpyxl>=3.1",
+    "rapidfuzz>=3.10",
+]
+
+[project.optional-dependencies]
+# The web layer. Kept separate so the CLI and the test suite can be installed
+# and run without pulling in a server.
+api = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0",
+    "alembic>=1.14",
+    "pydantic-settings>=2.6",
+    "python-multipart>=0.0.18",
+    "itsdangerous>=2.2",
+    "authlib>=1.3",
+    "httpx>=0.27",
+]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+namematch = "namematch.cli:main"
+
+[tool.setuptools]
+packages = ["namematch", "api", "api.auth", "api.storage", "api.routes"]
+
+[tool.pytest.ini_options]
+testpaths = ["files", "tests"]
+python_files = ["test_*.py"]

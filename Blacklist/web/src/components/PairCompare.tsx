@@ -1,0 +1,127 @@
+import type { FieldCompare, PairDetail } from "../api/types";
+import { Tag } from "./Layout";
+
+const FIELD_LABEL: Record<FieldCompare["field"], string> = {
+  name: "Name",
+  father: "Father",
+  mother: "Mother",
+  dob: "Date of birth",
+  mobile: "Mobile",
+};
+
+function Value({ text }: { text: string | null }) {
+  if (text === null || text === "") {
+    return <span className="value missing">not provided</span>;
+  }
+  return <span className="value">{text}</span>;
+}
+
+/**
+ * The two records side by side, one field per row.
+ *
+ * Laid out the way the review workbook is -- admission value, blacklist
+ * value, then that field's score -- so a reviewer comparing two cells is
+ * looking at adjacent columns rather than scrolling between two blocks.
+ * Fields run in weight order, which is the order the engine returns them.
+ */
+export default function PairCompare({ pair }: { pair: PairDetail }) {
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div className="headline">
+          <span className="total">{pair.total.toFixed(1)}</span>
+          <Tag kind={pair.bucket}>{pair.bucket}</Tag>
+          <span className="dim">
+            coverage {pair.coverage.toFixed(2)}
+            {pair.rank > 1 && ` · runner-up (rank ${pair.rank})`}
+          </span>
+        </div>
+        <span className="mono faint">
+          run {pair.run_id} · position {pair.queue_position}
+        </span>
+      </div>
+
+      <div className="scroll-x">
+        <table className="compare">
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Admission</th>
+              <th>Blacklist</th>
+              <th style={{ textAlign: "right" }}>Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pair.fields.map((field) => (
+              <tr
+                key={field.field}
+                className={field.contradicts ? "contradicts" : undefined}
+              >
+                <td className="field-name">
+                  {FIELD_LABEL[field.field]}
+                  {field.tier && field.tier !== "none" && (
+                    <>
+                      <br />
+                      <span className="tag tag-flag">{field.tier}</span>
+                    </>
+                  )}
+                </td>
+                <td>
+                  <Value text={field.admission} />
+                </td>
+                <td>
+                  <Value text={field.blacklist} />
+                </td>
+                <td className="score" style={{ textAlign: "right" }}>
+                  {field.score === null ? (
+                    <span className="faint">--</span>
+                  ) : (
+                    <>
+                      {field.score.toFixed(1)}
+                      <span className="faint"> / {field.weight?.toFixed(0)}</span>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="card-body" style={{ borderTop: "1px solid var(--border)" }}>
+        <div className="row" style={{ gap: 6 }}>
+          {pair.contradictions.length > 0 && (
+            <>
+              <span className="dim" style={{ fontSize: 12.5 }}>
+                Contradictions:
+              </span>
+              {pair.contradictions.map((c) => (
+                <span key={c} className="tag tag-not_match">
+                  {c}
+                </span>
+              ))}
+            </>
+          )}
+          {pair.flags.map((flag) => (
+            <span key={flag} className="tag tag-flag">
+              {flag}
+            </span>
+          ))}
+          {!pair.contradictions.length && !pair.flags.length && (
+            <span className="faint" style={{ fontSize: 12.5 }}>
+              No contradictions or flags.
+            </span>
+          )}
+        </div>
+
+        <p className="mono faint" style={{ margin: "10px 0 0", fontSize: 12 }}>
+          admission row {pair.admission_row}
+          {pair.admission_key && ` (id ${pair.admission_key})`} · blacklist row{" "}
+          {pair.blacklist_row}
+          {pair.blacklist_key && ` (id ${pair.blacklist_key})`} · pair{" "}
+          {pair.pair_key.slice(0, 12)}
+        </p>
+      </div>
+    </div>
+  );
+}

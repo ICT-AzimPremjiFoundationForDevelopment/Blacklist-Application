@@ -1,0 +1,5 @@
+pandas>=2.0
+openpyxl>=3.1
+# Optional: ~50x faster Jaro-Winkler. The package falls back to a pure-Python
+# implementation with identical results if this is absent.
+rapidfuzz>=3.0

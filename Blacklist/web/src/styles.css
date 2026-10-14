@@ -1,0 +1,722 @@
+/* Dense, legible, and quiet. This is a tool someone works in for an hour at
+   a stretch, so the decision controls are the only loud thing on the page. */
+
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --border: #d8dce2;
+  --border-strong: #b9c0c9;
+  --text: #1b1f24;
+  --text-dim: #5c6670;
+  --text-faint: #8a939d;
+
+  --accent: #2f5bd7;
+  --accent-soft: #e6ecfb;
+
+  --match: #1a7f4b;
+  --match-soft: #e4f3ea;
+  --no-match: #b0341f;
+  --no-match-soft: #fae9e5;
+  --unsure: #8a6400;
+  --unsure-soft: #fdf2d8;
+
+  --strong: #b0341f;
+  --medium: #8a6400;
+  --low: #5c6670;
+
+  --radius: 6px;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15181c;
+    --surface: #1d2126;
+    --surface-2: #24292f;
+    --border: #333a42;
+    --border-strong: #475059;
+    --text: #e7eaee;
+    --text-dim: #a2abb5;
+    --text-faint: #717b85;
+
+    --accent: #7ba0ff;
+    --accent-soft: #1e2a47;
+
+    --match: #5cc98b;
+    --match-soft: #16301f;
+    --no-match: #f0836e;
+    --no-match-soft: #371a14;
+    --unsure: #e0b44c;
+    --unsure-soft: #2f2611;
+
+    --strong: #f0836e;
+    --medium: #e0b44c;
+    --low: #a2abb5;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--accent);
+}
+
+/* --- shell ---------------------------------------------------------------- */
+
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  height: 52px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex-wrap: wrap;
+}
+
+.brand {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.nav {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.nav a {
+  padding: 6px 11px;
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.nav a:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.nav a.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.whoami {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+main {
+  flex: 1;
+  padding: 20px 16px 48px;
+  max-width: 1360px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* --- primitives ----------------------------------------------------------- */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.card-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.card-body {
+  padding: 14px;
+}
+
+h1 {
+  font-size: 19px;
+  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 14px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.lede {
+  color: var(--text-dim);
+  margin: 0 0 18px;
+  max-width: 68ch;
+}
+
+.btn {
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 550;
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+
+.btn-sm {
+  padding: 3px 9px;
+  font-size: 12.5px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  text-align: left;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  font-weight: 600;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dim {
+  color: var(--text-dim);
+}
+
+.faint {
+  color: var(--text-faint);
+}
+
+.tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.tag-strong {
+  color: var(--strong);
+  border-color: currentColor;
+}
+.tag-medium {
+  color: var(--medium);
+  border-color: currentColor;
+}
+.tag-low {
+  color: var(--low);
+  border-color: currentColor;
+}
+.tag-match {
+  color: var(--match);
+  background: var(--match-soft);
+}
+.tag-not_match {
+  color: var(--no-match);
+  background: var(--no-match-soft);
+}
+.tag-unsure {
+  color: var(--unsure);
+  background: var(--unsure-soft);
+}
+.tag-flag {
+  color: var(--text-dim);
+  background: var(--surface-2);
+  font-weight: 500;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.notice {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+}
+
+.notice-error {
+  border-color: var(--no-match);
+  background: var(--no-match-soft);
+  color: var(--no-match);
+}
+
+.empty {
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--text-faint);
+}
+
+/* --- progress ------------------------------------------------------------- */
+
+.meter {
+  height: 6px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+  min-width: 90px;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+/* --- review layout ------------------------------------------------------- */
+
+.review {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rail-list {
+    max-height: 240px;
+  }
+}
+
+.rail {
+  position: sticky;
+  top: 68px;
+  overflow: hidden;
+}
+
+.rail-list {
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+}
+
+.rail-item {
+  display: grid;
+  grid-template-columns: 26px 15px minmax(0, 1fr) 16px;
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.rail-item:hover {
+  background: var(--surface-2);
+}
+
+.rail-item.current {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+/* Already-reviewed rows recede, but keep their bucket hue -- dimming by
+   opacity rather than overriding the colour, so the one signal does not
+   erase the other. */
+.rail-item.done {
+  opacity: 0.6;
+}
+
+.rail-item .pos {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bucket, as a letter as well as a colour: colour alone would leave the
+   distinction invisible to a colour-blind reviewer and on a printed page. */
+.bucket-mark {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+}
+
+.rail-item .who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.b-strong .bucket-mark,
+.b-strong .who-name {
+  color: var(--strong);
+}
+.b-medium .bucket-mark,
+.b-medium .who-name {
+  color: var(--medium);
+}
+.b-low .bucket-mark,
+.b-low .who-name {
+  color: var(--low);
+}
+
+.b-strong .who-name,
+.b-medium .who-name {
+  font-weight: 550;
+}
+
+/* The verdict is a glyph, not just a colour.
+   --strong and --no-match are the same red, and --medium and --unsure the
+   same amber, so if both the name and this marker carried only hue, a red
+   name meaning "strong candidate" would sit beside a red dot meaning "not a
+   match". The shape is what separates them. */
+.verdict-mark {
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+  color: var(--text-faint);
+}
+
+.verdict-mark.v-match {
+  color: var(--match);
+}
+.verdict-mark.v-not_match {
+  color: var(--no-match);
+}
+.verdict-mark.v-unsure {
+  color: var(--unsure);
+}
+
+/* --- pair comparison ----------------------------------------------------- */
+
+.compare {
+  width: 100%;
+}
+
+.compare th:nth-child(2),
+.compare th:nth-child(3) {
+  width: 32%;
+}
+
+.compare .field-name {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.compare .value {
+  font-family: var(--mono);
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.compare .value.missing {
+  color: var(--text-faint);
+  font-style: italic;
+  font-family: var(--sans);
+}
+
+.compare tr.contradicts {
+  background: var(--no-match-soft);
+}
+
+.score {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.headline {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.headline .total {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- decision bar -------------------------------------------------------- */
+
+.decide {
+  position: sticky;
+  bottom: 0;
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 -2px 12px rgb(0 0 0 / 0.06);
+}
+
+.verdicts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verdict-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 15px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+  font-weight: 550;
+}
+
+.verdict-btn kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-faint);
+  background: var(--surface-2);
+}
+
+.verdict-btn:hover:not(:disabled) {
+  border-color: currentColor;
+}
+
+.verdict-btn.on-match {
+  color: var(--match);
+  border-color: var(--match);
+  background: var(--match-soft);
+}
+.verdict-btn.on-not_match {
+  color: var(--no-match);
+  border-color: var(--no-match);
+  background: var(--no-match-soft);
+}
+.verdict-btn.on-unsure {
+  color: var(--unsure);
+  border-color: var(--unsure);
+  background: var(--unsure-soft);
+}
+
+textarea.notes {
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  resize: vertical;
+}
+
+.save-state {
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.save-state.saving {
+  color: var(--text-dim);
+}
+.save-state.saved {
+  color: var(--match);
+}
+.save-state.failed {
+  color: var(--no-match);
+}
+
+.label-caps {
+  display: block;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.history {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.history li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 0;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.history ol {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* --- misc ---------------------------------------------------------------- */
+
+.signin {
+  max-width: 440px;
+  margin: 56px auto;
+}
+
+.field {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.field > span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+.field input[type="text"],
+.field input[type="email"] {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mockbar {
+  background: var(--unsure-soft);
+  color: var(--unsure);
+  border-bottom: 1px solid var(--border);
+  padding: 5px 16px;
+  font-size: 12.5px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.scroll-x {
+  overflow-x: auto;
+}

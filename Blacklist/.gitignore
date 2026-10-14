@@ -1,0 +1,29 @@
+# Secrets. .env.example is the committed template.
+.env
+
+# Virtualenv
+.venv/
+
+# Uploaded workbooks and the databases. These hold names, dates of birth and
+# mobile numbers -- they do not belong in version control.
+var/
+*.db
+*.db-wal
+*.db-shm
+
+# Tool output
+Results/*.xlsx
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Excel lock files for an open workbook
+~$*
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.env.local
