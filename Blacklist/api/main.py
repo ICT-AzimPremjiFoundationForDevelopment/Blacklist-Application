@@ -13,16 +13,19 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import engine_db
 from .config import settings
 from .deps import engine
 from .models import Base
-from .routes import auth_routes, files, review, runs
+from .routes import auth_routes, cycles, files, review, runs
 
 log = logging.getLogger("namematch.api")
 
@@ -48,7 +51,7 @@ def create_app() -> FastAPI:
         )
 
     app = FastAPI(
-        title="Blacklist match review",
+        title="Applicant Screening",
         version="0.2.0",
         description=(
             "Upload a reference blacklist and new admissions, score them, and "
@@ -84,6 +87,7 @@ def create_app() -> FastAPI:
     app.include_router(files.router)
     app.include_router(runs.router)
     app.include_router(review.router)
+    app.include_router(cycles.router)
 
     @app.get("/api/health")
     async def health() -> dict:
@@ -93,7 +97,47 @@ def create_app() -> FastAPI:
             "storage_backend": cfg.storage_backend,
         }
 
+    dist = cfg.web_dist_path
+    if dist is not None:
+        _serve_web_app(app, dist)
     return app
+
+
+def _serve_web_app(app: FastAPI, dist: Path) -> None:
+    """Serve the built React app from the same origin as the API.
+
+    Registered after every API route, so it only sees what they did not
+    match. Any path that is not a file in the build gets index.html, because
+    the app routes client-side (/review, /blacklist, /signin ...) and a
+    reload on one of those must not 404.
+    """
+    root = dist.resolve()
+    index = root / "index.html"
+
+    # Vite fingerprints everything under assets/, so it can be cached for
+    # good; index.html is what points at the current fingerprints, so never.
+    if (root / "assets").is_dir():
+        app.mount("/assets", _ImmutableStatic(directory=root / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def web_app(path: str):
+        if path == "api" or path.startswith("api/"):
+            # An unknown API path is a 404, not the app's HTML -- a client
+            # parsing JSON should get an error it can read.
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+        if path:
+            candidate = (root / path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(root):
+                return FileResponse(candidate)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+class _ImmutableStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 def create_schema() -> None:

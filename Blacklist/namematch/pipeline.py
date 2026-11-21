@@ -7,7 +7,9 @@ which removes a whole class of "the blocking key lost the pair" bug.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import hashlib
+import json
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +34,64 @@ class RunSummary:
     """Share of records on each side that actually carry each field. Worth
     printing: a field present in 4% of the master list is not pulling weight,
     and tells you where to invest in backfilling."""
+    scored_count: int = 0
+    """Applicants actually scored: new, changed, or scored before against a
+    different list or config. new_count - scored_count were carried over."""
+
+
+def check_admission_ids(records: list[Record], column_mapping: dict[str, str]) -> None:
+    """Every applicant needs an admission ID, and no two may share one.
+
+    The admission ID is what tells a returning applicant from a new one; a
+    file without it cannot be told apart from the last, so it is refused
+    rather than scored as though every applicant were new.
+    """
+    if "id" not in column_mapping:
+        raise ValueError(
+            "the admission file has no admission ID column. Add one -- headed "
+            "'Admission ID', say -- with a unique ID for every applicant."
+        )
+    column = column_mapping["id"]
+    blank = [rec.source_row for rec in records if not rec.source_key]
+    if blank:
+        shown = ", ".join(str(row) for row in blank[:10])
+        more = f" and {len(blank) - 10} more" if len(blank) > 10 else ""
+        raise ValueError(
+            f"{len(blank)} applicant row(s) have no value in the {column!r} "
+            f"column: row(s) {shown}{more}"
+        )
+    rows_by_id: dict[str, list[int]] = {}
+    for rec in records:
+        rows_by_id.setdefault(rec.source_key, []).append(rec.source_row)
+    repeated = {key: rows for key, rows in rows_by_id.items() if len(rows) > 1}
+    if repeated:
+        shown = "; ".join(
+            f"{key} (rows {', '.join(map(str, rows))})"
+            for key, rows in list(repeated.items())[:10]
+        )
+        raise ValueError(
+            f"{len(repeated)} admission ID(s) appear more than once in the "
+            f"{column!r} column: {shown}"
+        )
+
+
+def scoring_basis(list_records: list[Record], cfg: MatchConfig) -> str:
+    """Fingerprint of everything an applicant's score depends on besides
+    their own data: the classified list's contents and the scoring config.
+
+    Contents rather than file bytes, so re-saving the same list -- or
+    reordering it -- does not send every applicant back for scoring.
+    """
+    # Listing details are shown with each match, so a change to them has to
+    # reach the reviewer. Added only when present, so a list without them
+    # keeps the fingerprint it had before they existed.
+    entries = sorted(
+        f"{rec.identity_hash}:{rec.list_type}"
+        + (f":{json.dumps(rec.listing, sort_keys=True)}" if any(rec.listing.values()) else "")
+        for rec in list_records
+    )
+    basis = "\n".join([cfg.to_json(), *entries])
+    return hashlib.sha1(basis.encode("utf-8")).hexdigest()
 
 
 def _field_coverage(records: list[Record]) -> dict[str, float]:
@@ -66,8 +126,15 @@ def run_match(
     notes: str | None = None,
     progress: Callable[[int, int], None] | None = None,
     progress_every: int = 50,
+    prior_runs: Iterable[int] | None = None,
 ) -> RunSummary:
     """Score `new_path` against `list_path` and persist the result.
+
+    Applicants are known by admission ID. One whose data and scoring basis
+    (see `scoring_basis`) are both unchanged since their latest version in
+    `prior_runs` -- every run, for None -- was already scored, so it is
+    carried over: not scored, not stored again, and its earlier pairs and
+    outcomes stand. Everyone else is scored and becomes the latest version.
 
     `progress` is called as (records_scored, records_total) -- counted in new
     records rather than comparisons, so the number means something to a person
@@ -78,11 +145,13 @@ def run_match(
     """
     cfg = cfg or MatchConfig()
 
-    list_rows, list_map = excel.read_sheet(list_path, list_sheet, list_overrides)
+    list_rows, list_map = excel.read_sheet(list_path, list_sheet, list_overrides, listing=True)
     new_rows, new_map = excel.read_sheet(new_path, new_sheet, new_overrides)
 
     list_records = _to_records(list_rows, "list", cfg)
     new_records = _to_records(new_rows, "new", cfg)
+    check_admission_ids(new_records, new_map)
+    basis = scoring_basis(list_records, cfg)
 
     # IDF is fitted over both sides together, so "Kumar" is discounted by how
     # common it is in *this* corpus rather than by a hardcoded stoplist.
@@ -102,6 +171,15 @@ def run_match(
 
     conn = db.connect(db_path)
     try:
+        # The IDF fit above still spans every applicant in the file, carried
+        # over or not, so a changed applicant is scored exactly as it would
+        # have been in a full run of this file.
+        latest = db.latest_versions(conn, prior_runs)
+        to_score = [
+            rec for rec in new_records
+            if latest.get(rec.source_key) != (rec.identity_hash, basis)
+        ]
+
         run_id = db.start_run(
             conn,
             str(list_path),
@@ -112,7 +190,8 @@ def run_match(
             notes,
         )
         db.insert_records(conn, run_id, list_records)
-        db.insert_records(conn, run_id, new_records)
+        db.insert_records(conn, run_id, to_score)
+        db.insert_roster(conn, run_id, new_records)
         db.insert_token_idf(conn, run_id, "name", name_weights)
         db.insert_token_idf(conn, run_id, "parent", parent_weights)
 
@@ -120,11 +199,11 @@ def run_match(
         compared = 0
         with_candidates = 0
 
-        total = len(new_records)
+        total = len(to_score)
         if progress is not None:
             progress(0, total)
 
-        for done, new_rec in enumerate(new_records, start=1):
+        for done, new_rec in enumerate(to_score, start=1):
             scored: list[tuple[PairScore, Record]] = []
             for list_rec in list_records:
                 score = score_pair(
@@ -145,8 +224,9 @@ def run_match(
             scored.sort(key=lambda item: -item[0].total)
             best = scored[0][0].total
 
-            # One row per new record, plus runners-up only when they are close
-            # enough that the reviewer genuinely has a choice to make.
+            # The best match per new record, plus up to max_candidates - 1
+            # more within runner_up_margin of it (by default, all of them).
+            # Every kept match is reviewed on its own.
             kept = [
                 item
                 for index, item in enumerate(scored[: cfg.max_candidates])
@@ -159,6 +239,8 @@ def run_match(
             progress(total, total)
 
         db.insert_pairs(conn, run_id, to_persist)
+        # Last, so only a run that finished vouches for what it scored.
+        db.finish_run(conn, run_id, len(to_score), basis)
         buckets = db.bucket_counts(conn, run_id)
     finally:
         conn.close()
@@ -174,6 +256,7 @@ def run_match(
         column_mapping_new=new_map,
         field_coverage_list=_field_coverage(list_records),
         field_coverage_new=_field_coverage(new_records),
+        scored_count=len(to_score),
     )
 
 
@@ -206,6 +289,7 @@ def export_outcomes(
     run_id: int | None = None,
     *,
     confirmed_only: bool = False,
+    since: int = 0,
 ) -> tuple[Path, int, dict[str, int]]:
     """Write what was *decided*, rather than what is still outstanding.
 
@@ -215,7 +299,8 @@ def export_outcomes(
 
     With confirmed_only, just the pairs a human called a match -- the artifact
     someone outside the review team acts on. Returns (path, rows, counts by
-    verdict).
+    verdict). `since` limits the superseded-outcome history to the current
+    review cycle's (see db.decision_history).
     """
     conn = db.connect(db_path)
     try:
@@ -223,7 +308,7 @@ def export_outcomes(
         if run_id is None:
             raise ValueError("no runs in this database yet")
         return _write_outcomes(
-            conn, db.review_rows(conn, run_id), out_path, run_id, confirmed_only
+            conn, db.review_rows(conn, run_id), out_path, run_id, confirmed_only, since
         )
     finally:
         conn.close()
@@ -235,6 +320,7 @@ def export_outcomes_across(
     run_ids: list[int],
     *,
     confirmed_only: bool = False,
+    since: int = 0,
 ) -> tuple[Path, int, dict[str, int]]:
     """`export_outcomes` over several runs, as one file.
 
@@ -252,13 +338,20 @@ def export_outcomes_across(
                     seen.add(row["pair_key"])
                     rows.append(row)
         label = ", ".join(str(r) for r in sorted(run_ids)) or "none"
-        return _write_outcomes(conn, rows, out_path, f"all ({label})", confirmed_only)
+        return _write_outcomes(
+            conn, rows, out_path, f"all ({label})", confirmed_only, since
+        )
     finally:
         conn.close()
 
 
 def _write_outcomes(
-    conn, rows: list, out_path: str | Path, run_label: int | str, confirmed_only: bool
+    conn,
+    rows: list,
+    out_path: str | Path,
+    run_label: int | str,
+    confirmed_only: bool,
+    since: int = 0,
 ) -> tuple[Path, int, dict[str, int]]:
     rows = [r for r in rows if r["verdict"] is not None]
     if confirmed_only:
@@ -272,7 +365,7 @@ def _write_outcomes(
     history = [
         {**dict(row), **{k: v for k, v in dict(old).items() if k != "run_id"}}
         for row in rows
-        for old in db.decision_history(conn, row["pair_key"])[1:]
+        for old in db.decision_history(conn, row["pair_key"], since)[1:]
     ]
     path = excel.write_outcomes_workbook(
         rows,
@@ -293,7 +386,7 @@ def import_decisions(db_path: str | Path, workbook: str | Path) -> tuple[int, in
     decisions = excel.read_decisions(workbook)
     conn = db.connect(db_path)
     try:
-        known = {r["pair_key"] for r in conn.execute("SELECT DISTINCT pair_key FROM pairs")}
+        known = db.known_pair_keys(conn)
         run_id = db.latest_run(conn)
         applied = 0
         skipped = 0
@@ -321,18 +414,19 @@ def confirmed_duplicates(db_path: str | Path, run_id: int | None = None) -> list
     conn = db.connect(db_path)
     try:
         run_id = run_id or db.latest_run(conn)
-        rows = conn.execute(
+        rows = db.rows(
+            conn,
             """SELECT n.source_row AS new_row, n.raw_name AS new_name,
                       l.source_row AS list_row, l.raw_name AS list_name,
                       p.total, p.bucket, d.reviewer, d.decided_at, d.notes
                FROM decisions d
-               JOIN pairs p ON p.pair_key = d.pair_key AND p.run_id = ?
+               JOIN pairs p ON p.pair_key = d.pair_key AND p.run_id = :run_id
                JOIN records n ON n.record_id = p.new_record_id
                JOIN records l ON l.record_id = p.list_record_id
                WHERE d.verdict = 'match'
                ORDER BY p.total DESC""",
-            (run_id,),
-        ).fetchall()
+            {"run_id": run_id},
+        )
         return [dict(r) for r in rows]
     finally:
         conn.close()

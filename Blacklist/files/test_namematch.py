@@ -16,9 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from namematch.config import MatchConfig  # noqa: E402
+from namematch.excel import detect_columns  # noqa: E402
 from namematch.normalise import (  # noqa: E402
     Record,
+    build_record,
     fold_token,
+    normalise_list_type,
     normalise_dob,
     normalise_mobile,
     normalise_name,
@@ -176,6 +179,37 @@ def test_mobile_tiers():
     assert tier("9886012345", "9123456780") == "differs"
     assert tier("", "9886012345") == "missing"
     assert tier("9999999999", "9999999999") == "missing", "placeholders never match"
+
+
+# --------------------------------------------------------------------------
+# Classified list: Black / Blue
+# --------------------------------------------------------------------------
+
+
+def test_list_type_column_is_detected():
+    for header in ("List", "List Type", "Blacklist/Bluelist", "Black or Blue list"):
+        mapping = detect_columns(["Sl No", "Name of Person", header])
+        assert mapping.get("list_type") == header, header
+        assert mapping["name"] == "Name of Person", header
+
+
+def test_reservation_category_is_not_a_list_type():
+    assert "list_type" not in detect_columns(["Name", "Category"])
+
+
+def test_list_type_defaults_to_black():
+    assert normalise_list_type("Blue") == "blue"
+    assert normalise_list_type(" BLUE LIST ") == "blue"
+    assert normalise_list_type("Black") == "black"
+    assert normalise_list_type(None) == "black"
+    assert normalise_list_type("blu") == "black", "anything not plainly Blue is Black"
+
+
+def test_only_the_list_side_carries_a_list_type():
+    row = {"name": "Asha", "list_type": "Blue"}
+    assert build_record("list", 2, row, CFG).list_type == "blue"
+    assert build_record("new", 2, row, CFG).list_type is None
+    assert "list_type" not in build_record("list", 2, row, CFG).extra
 
 
 # --------------------------------------------------------------------------

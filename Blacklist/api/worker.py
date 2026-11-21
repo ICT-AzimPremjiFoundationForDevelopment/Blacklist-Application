@@ -108,7 +108,7 @@ def execute(db: DbSession, settings: Settings, job: Job) -> None:
 
     list_path = storage.local_path(blacklist.stored_key)
     new_path = storage.local_path(admission.stored_key)
-    db_file = engine_db.sqlite_file(settings.db_url)
+    engine_db_url = engine_db.engine_target(settings.db_url)
 
     def report(done: int, total: int) -> None:
         # Its own short transaction each time. The engine commits each of its
@@ -124,10 +124,14 @@ def execute(db: DbSession, settings: Settings, job: Job) -> None:
     summary = pipeline.run_match(
         list_path,
         new_path,
-        db_file,
+        engine_db_url,
         notes=f"job {job_id}, submitted by {admission.uploaded_by_email}",
         progress=report,
         progress_every=PROGRESS_EVERY,
+        # Only runs the review queue can see may vouch for an applicant
+        # already being scored: one carried over from a CLI run, or a run
+        # whose job failed, would otherwise vanish from the queue.
+        prior_runs=engine_db.visible_run_ids(db),
     )
 
     # The seam: the engine owns `runs`, this owns the link from a run to its
@@ -138,20 +142,26 @@ def execute(db: DbSession, settings: Settings, job: Job) -> None:
             blacklist_file_id=blacklist.file_id,
             admission_file_id=admission.file_id,
             created_by=job.created_by,
+            # Starting a cycle is refused while a job is open, so the cycle
+            # current now is the one prior_runs above was taken from.
+            cycle_id=engine_db.current_cycle_id(db),
         )
     )
     job.run_id = summary.run_id
     job.state = JobState.DONE.value
     job.finished_at = utcnow()
-    job.progress_done = summary.new_count
-    job.progress_total = summary.new_count
+    job.progress_done = summary.scored_count
+    job.progress_total = summary.scored_count
     db.commit()
     log.info(
-        "job %d -> run %d: %s (%d comparisons)",
+        "job %d -> run %d: %s (%d comparisons; %d of %d applicants scored, "
+        "the rest unchanged)",
         job_id,
         summary.run_id,
         summary.buckets,
         summary.compared,
+        summary.scored_count,
+        summary.new_count,
     )
 
 

@@ -34,6 +34,33 @@ written, so a position never changes and a later run appends. A `pair_key`
 names two people, not two rows, so a pair re-flagged by a later run is listed
 once, at its first position.
 
+### Applicants are known by admission ID
+
+Every admission file must carry an admission ID column -- a header such as
+"Admission ID" or "Application No" -- with a unique, non-blank ID per row.
+The upload is refused otherwise (422, naming the rows), and the worker checks
+again.
+
+A run scores only the applicants that need it. One whose data (name, father,
+mother, DOB, mobile, compared after normalisation) and scoring basis (the
+classified list's contents plus the scoring config) both match their latest
+version in a visible run is **carried over**: not scored, not stored again,
+and their earlier pairs and outcomes stand. `runs.scored_count` says how many
+were scored; `new_count` is still everyone in the file.
+
+An applicant scored again becomes their latest version, and the earlier
+version's pairs leave the queue and the results (`superseded_records`) --
+leaving gaps in the positions, as repeats do. Re-scored because the list or
+config changed, their data is the same, so their pairs keep the same
+`pair_key` and their outcomes carry over. Re-scored because their data
+changed, their pairs are new and undecided, and `previous` on the pair (and
+on an unmatched applicant) shows the earlier version: which fields changed,
+its outcome against the same classified record, and outcomes against records
+this version no longer matches. That is context, never this pair's outcome.
+
+The queue and the results group by admission ID (`applicant_key`). Runs from
+before admission IDs were required fall back to the data fingerprint.
+
 An outcome belongs to the `pair_key`. `namematch.db.record_decision` writes
 it to `decisions` (the current outcome, one row per pair, which every export
 joins) and appends it to `decision_history`, so a changed outcome keeps the
@@ -45,6 +72,35 @@ it once, the first time the engine opens the file.
 Reading is audited as well as deciding -- `review.queue`, `review.pair_view`,
 `review.decide` -- and a request for a key that is not in the queue is audited
 as denied, since that is what probing the blacklist through it looks like.
+
+### Starting over: review cycles
+
+`api/routes/cycles.py`, Admission Team only. `GET /api/review/cycle` returns
+the current cycle and what starting a new one would archive (runs,
+applicants reviewed / open / unmatched, decisions and who made them, open
+jobs). The Review screen shows this as a warning before anyone confirms.
+`POST /api/review/cycle` with `{"reason": "...", "run_ids": [...]}` starts a
+new cycle **for the whole team**, because the queue is shared.
+
+A new cycle archives. It doesn't delete anything:
+
+- `run_files.cycle_id` ties each run to a cycle, and `visible_run_ids` only
+  returns the current cycle's runs. So the queue, the results, the runs list,
+  the exports and carry-over all start empty, and the next upload is scored
+  in full.
+- `decisions` (the current-outcome cache) is emptied, so no earlier outcome
+  pre-fills a pair. Every outcome stays in `decision_history`.
+  `review_cycles.history_floor` marks where the cycle began, and history
+  shown, exported or compared against in `record_decision` starts after it.
+
+It is refused with 409 when a scoring job is queued or running, when there
+is nothing to archive, or when `run_ids` differs from the current runs (a
+colleague's run landed after the warning was shown). A reason is required.
+The audit row `cycle.start` records it with the archived counts.
+
+Runs that existed before the first cycle have a null `cycle_id`. Apply the
+`e5b2d9c81f40_review_cycles` migration (`alembic upgrade head`) to an
+existing database before deploying.
 
 ## Running it locally
 
@@ -88,6 +144,35 @@ stops the app booting on an unsafe combination.
 disk. `blob` raises `NotImplementedError` with the four methods to implement;
 note that `local_path()` must produce a real file, because the engine reads
 workbooks through pandas by path.
+
+## Hosting on Cloud Run
+
+One image (`Dockerfile`) serves three roles; only the command differs:
+
+| Role | Cloud Run resource | Command |
+|---|---|---|
+| API + web app | service | default (`uvicorn ... --proxy-headers`) |
+| Scoring worker | worker pool, 1 instance | `python -m api.worker` |
+| Migrations | job, run before each deploy | `alembic upgrade head` |
+
+- **Web app.** The image builds `web/` and the API serves `web/dist` from
+  the same origin, so the session cookie needs no cross-site handling.
+  Client-side routes (`/review`, `/signin`, ...) get `index.html`; unknown
+  `/api/...` paths stay JSON 404s. `VITE_*` flags are build args -- they are
+  baked into the bundle and cannot be changed by runtime env vars.
+- **Storage.** `NAMEMATCH_STORAGE_BACKEND=gcs` with
+  `NAMEMATCH_STORAGE_GCS_BUCKET`. Credentials are the service account's
+  (Application Default Credentials). `local_path()` downloads to `/tmp`,
+  which on Cloud Run is memory, so size instance memory for the largest
+  workbooks. Install with `pip install -e .[api,gcp]`.
+- **HTTPS.** Cloud Run terminates TLS; uvicorn runs with `--proxy-headers`
+  so the Entra redirect URI is built as `https://`.
+- **Database.** Set `NAMEMATCH_DATABASE_URL` to Cloud SQL, through the Unix
+  socket Cloud Run mounts with `--add-cloudsql-instances`:
+  `postgresql+psycopg://USER:PASSWORD@/DBNAME?host=/cloudsql/PROJECT:REGION:INSTANCE`.
+  Keep the whole URL in Secret Manager -- it holds the password. Never deploy
+  with it blank: the SQLite default would live in the container and vanish
+  with it.
 
 ## The job queue
 
@@ -175,17 +260,49 @@ definition. `tests/` does not cover this; it was verified by running
 `alembic upgrade head`, then opening the same file with
 `namematch.db.connect()`, and confirming both sets of tables survive and join.
 
-## SQLite is not optional for the engine
+## One database, SQLite or Postgres
 
-`namematch/db.py` uses the `sqlite3` module directly, not SQLAlchemy. The
-API's own tables would move to Postgres by changing
-`NAMEMATCH_DATABASE_URL`, but **the engine would not follow** -- moving the
-whole system means porting `namematch/db.py`, which is real work and not a
-configuration change. `api/engine_db.py:sqlite_file()` is the one place that
-refuses to pretend otherwise, and everything calling into the engine goes
-through it.
+`NAMEMATCH_DATABASE_URL` names one database for the API's tables and the
+engine's. Blank means the SQLite file the CLI uses; deployed it is Postgres
+(`postgresql+psycopg://...`, with `pip install -e .[postgres]`). The CLI takes
+either too: `--db match.db` or `--db postgresql+psycopg://...`.
+
+`namematch/db.py` is SQLAlchemy Core: its tables are `Table` objects (so one
+definition builds them on either database) and its queries are `text()` with
+named parameters, written in SQL both accept. Where the two differ it says so:
+
+- **Upserts** go through `_upsert()`, which emits each dialect's own
+  `ON CONFLICT`. It also drops repeated keys within one batch, because
+  Postgres refuses to update the same row twice in a statement where SQLite's
+  old `INSERT OR REPLACE` let the last one win.
+- **Ids** are `RETURNING`ed, and record inserts are one multi-row statement
+  per batch rather than a round trip each -- tens of thousands of list
+  records over a network connection would otherwise take minutes.
+- **`ROUND`** goes through `NUMERIC`: Postgres has no two-argument `ROUND` for
+  floating point.
+- **IDs are never reused** on either (`sqlite_autoincrement`, Postgres
+  sequences); "latest version" queries depend on that.
+
+**Schema.** Alembic migration `c4e1f0a2d7b3` creates the engine's tables from
+`namematch.db.metadata` itself, so a fresh Postgres is built by the migration
+job before anything connects. `connect()` still creates missing tables and
+adds columns an older SQLite file lacks, so the CLI needs no migration step.
+
+**Testing against Postgres.** `test_postgres_dialect.py` compiles the tables
+and upserts for Postgres with no server. The full suite runs on Postgres with
+`NAMEMATCH_TEST_DATABASE_URL=postgresql+psycopg://...` pointing at a database
+used only for this -- every table in it is dropped before each test.
 
 ## Entra ID
+
+With the `entra` provider the sign-in screen shows one "Sign in with
+Microsoft" button: `GET /api/auth/login` redirects to Microsoft, which
+returns the browser to `/api/auth/callback`. That callback sets the session
+cookie and redirects to `/` (the app routes by role, or shows the role
+chooser). A refusal redirects to `/signin?error=no_role` or
+`?error=login_failed` -- fixed codes only, never the provider's message. The
+dev provider's callback still answers JSON, because the app's own `fetch()`
+calls it.
 
 The OIDC code flow runs server-side and the browser receives only an opaque
 session cookie -- see the module docstring in `auth/entra.py` for why a token

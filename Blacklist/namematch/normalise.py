@@ -409,6 +409,11 @@ class Record:
     mother: NamePart = field(default_factory=lambda: NamePart(raw=""))
     mobile: MobilePart = field(default_factory=lambda: MobilePart(raw=""))
     gender: str | None = None
+    # Classified-list side only: "black" or "blue". None on the applicant side.
+    list_type: str | None = None
+    # Classified-list side only: who listed the student, when and why (see
+    # LISTING_FIELDS). Shown to the reviewer; never part of the score.
+    listing: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
     record_id: int | None = None
 
@@ -460,24 +465,85 @@ def normalise_gender(raw) -> str | None:
     return None
 
 
+LIST_TYPES = ("black", "blue")
+
+# What the classified file says about each listing, beyond the person: field
+# key and the heading it is shown under. Read from the classified file only.
+LISTING_FIELDS: tuple[tuple[str, str], ...] = (
+    ("spoc_reference", "SPOC reference"),
+    ("created_by", "Created By"),
+    ("created_date", "Created Date"),
+    ("last_modified_by", "Last Modified By"),
+    ("last_modified_date", "Last Modified Date"),
+    ("reason", "Reason"),
+    ("comments", "Comments"),
+    ("campus", "Campus"),
+)
+LISTING_KEYS = tuple(key for key, _ in LISTING_FIELDS)
+
+
+def normalise_listing_value(raw) -> str | None:
+    """A listing cell as display text. Dates lose a midnight time, and a whole
+    number reads the same however Excel stored it."""
+    if raw is None or (isinstance(raw, float) and raw != raw):
+        return None
+    if isinstance(raw, _dt.datetime):
+        if (raw.hour, raw.minute, raw.second) == (0, 0, 0):
+            return raw.date().isoformat()
+        return raw.strftime("%Y-%m-%d %H:%M")
+    if isinstance(raw, _dt.date):
+        return raw.isoformat()
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    text = str(raw).strip()
+    return text or None
+
+
+def normalise_list_type(raw) -> str:
+    """Black or Blue. Anything that is not plainly Blue -- a blank cell, a
+    typo -- is treated as Black, the stricter of the two, so an unlabelled
+    record is never quietly given the lighter treatment."""
+    text = str(raw or "").strip().lower()
+    return "blue" if text.startswith("blue") else "black"
+
+
+def normalise_key(raw) -> str | None:
+    """An ID cell as text. A whole number reads the same however Excel stored
+    it -- 1001, 1001.0 -- since a blank elsewhere in the column turns pandas'
+    integers into floats, and the admission ID must not change with it."""
+    if raw is None or (isinstance(raw, float) and raw != raw):
+        return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    text = str(raw).strip()
+    return text or None
+
+
 def build_record(
     side: str,
     source_row: int,
     row: dict,
     cfg: MatchConfig | None = None,
 ) -> Record:
-    """`row` uses canonical keys: name, father, mother, dob, mobile, gender, id."""
+    """`row` uses canonical keys: name, father, mother, dob, mobile, gender, id,
+    and on the list side list_type."""
     cfg = cfg or MatchConfig()
-    known = {"name", "father", "mother", "dob", "mobile", "gender", "id"}
+    known = {"name", "father", "mother", "dob", "mobile", "gender", "id", "list_type"}
+    if side == "list":
+        known |= set(LISTING_KEYS)
     return Record(
         side=side,
         source_row=source_row,
-        source_key=(str(row["id"]).strip() if row.get("id") not in (None, "") else None),
+        source_key=normalise_key(row.get("id")),
         name=normalise_name(row.get("name"), cfg),
         father=normalise_name(row.get("father"), cfg),
         mother=normalise_name(row.get("mother"), cfg),
         dob=normalise_dob(row.get("dob"), cfg),
         mobile=normalise_mobile(row.get("mobile"), cfg),
         gender=normalise_gender(row.get("gender")),
+        list_type=normalise_list_type(row.get("list_type")) if side == "list" else None,
+        listing={key: normalise_listing_value(row.get(key)) for key in LISTING_KEYS}
+        if side == "list"
+        else {},
         extra={k: v for k, v in row.items() if k not in known},
     )

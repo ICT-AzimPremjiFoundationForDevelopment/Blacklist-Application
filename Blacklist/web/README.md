@@ -20,10 +20,10 @@ upload or scoring handlers, so those screens fail under it.
 
 | Route | Role | What it does |
 |---|---|---|
-| `/review` | Admission Team | The review queue. Below. |
-| `/admissions` | Admission Team | Upload a batch, start a run, watch job progress |
-| `/blacklist` | Blacklist Owner | Upload versions, mark one active, view, download |
-| `/runs` | both | Completed runs, bucket counts, review progress, workbook export |
+| `/review` | Admission Team | Review Matches, the review queue. Below. |
+| `/admissions` | Admission Team | Upload a batch, start a run, watch job progress, delete an upload made by mistake |
+| `/blacklist` | Blacklist Owner | Upload versions, mark one active, view, delete an inactive one |
+| `/runs` | both | Completed runs, bucket counts, review progress, workbook export. Hidden unless `VITE_FEATURE_RUNS=1` |
 
 `RoleGate` hides a screen the signed-in user has no role for. That is
 rendering only -- every endpoint enforces its own role in `api/deps.py`, so
@@ -70,7 +70,9 @@ its reviewer and timestamp. Revising deliberately does *not* auto-advance: a
 reviewer who went back to change pair 12 wants to see the superseded outcome
 they just created, not be moved off it.
 
-Keyboard: `m` match, `n` not a match, `u` unsure, `j`/`k` or arrows to move.
+Keyboard: `p` Pass (not the same person), `f` Fail (same person), `j`/`k` or
+arrows to move. Pass and Fail are stored as `not_match` and `match`, so the
+API, database and workbook are unchanged.
 Ignored while the cursor is in the notes box.
 
 ## Notes are committed deliberately

@@ -5,6 +5,7 @@
 
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type UseMutationResult,
@@ -13,6 +14,8 @@ import { useNavigate } from "react-router-dom";
 
 import { ApiError, download, request, saveBlob } from "./client";
 import type {
+  BlacklistStatus,
+  CycleSummary,
   Decision,
   FilePreview,
   Job,
@@ -31,10 +34,12 @@ export const SIGN_IN_PATH = "/signin";
 export const keys = {
   session: ["session"] as const,
   blacklistFiles: ["blacklist-files"] as const,
+  blacklistStatus: ["blacklist-status"] as const,
   admissionFiles: ["admission-files"] as const,
   runs: ["runs"] as const,
   jobs: ["jobs"] as const,
   queue: (runId: number | null) => ["review", "queue", runId] as const,
+  cycle: ["review", "cycle"] as const,
   pair: (pairKey: string) => ["review", "pair", pairKey] as const,
 };
 
@@ -52,6 +57,23 @@ export function useSession() {
     staleTime: 60_000,
   });
 }
+
+/**
+ * Which identity provider the API is configured with. "entra" means sign-in
+ * is a redirect to Microsoft; anything else ("dev", or "mock" in the fixture
+ * API) means the development form.
+ */
+export function useAuthProvider() {
+  return useQuery({
+    queryKey: ["auth-provider"],
+    queryFn: () =>
+      request<{ auth_provider: string }>("/api/health").then((h) => h.auth_provider),
+    staleTime: Infinity,
+  });
+}
+
+/** Where the browser goes to start a Microsoft sign-in; the API redirects on. */
+export const ENTRA_LOGIN_PATH = "/api/auth/login";
 
 export function useDevSignIn() {
   const client = useQueryClient();
@@ -122,13 +144,17 @@ export function useUpload(kind: "blacklist" | "admission") {
         body: form,
       });
     },
-    onSuccess: () =>
+    onSuccess: () => {
       client.invalidateQueries({
         queryKey: kind === "blacklist" ? keys.blacklistFiles : keys.admissionFiles,
-      }),
+      });
+      // A classified upload replaces the active file.
+      if (kind === "blacklist") client.invalidateQueries({ queryKey: keys.blacklistStatus });
+    },
   });
 }
 
+/** Not used by the screens since an upload is active at once; kept for the endpoint. */
 export function useActivate() {
   const client = useQueryClient();
   return useMutation({
@@ -136,7 +162,39 @@ export function useActivate() {
       request<UploadedFile>(`/api/blacklist-files/${fileId}/activate`, {
         method: "POST",
       }),
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.blacklistFiles }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: keys.blacklistFiles });
+      client.invalidateQueries({ queryKey: keys.blacklistStatus });
+    },
+  });
+}
+
+/**
+ * Which classified-list version is active. Polled, because the change that
+ * matters is made by someone else -- a Blacklist Owner -- while the Admission
+ * Team has the app open.
+ */
+export function useBlacklistStatus(enabled: boolean) {
+  return useQuery({
+    queryKey: keys.blacklistStatus,
+    queryFn: () => request<BlacklistStatus>("/api/blacklist-status"),
+    enabled,
+    refetchInterval: 60_000,
+  });
+}
+
+/** Withdraw an upload made by mistake. The server keeps the record; the lists drop it. */
+export function useDeleteFile(kind: "blacklist" | "admission") {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (fileId: number) =>
+      request<void>(`/api/${kind}-files/${fileId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      client.invalidateQueries({
+        queryKey: kind === "blacklist" ? keys.blacklistFiles : keys.admissionFiles,
+      });
+      if (kind === "blacklist") client.invalidateQueries({ queryKey: keys.blacklistStatus });
+    },
   });
 }
 
@@ -216,20 +274,23 @@ export function useQueueData(runId: number | null, enabled: boolean) {
 }
 
 /**
- * With a run filter, that run's copy of the pair -- a pair can be flagged by
+ * Every match of the open applicant, best first.
+ *
+ * With a run filter, that run's copy of each pair -- a pair can be flagged by
  * more than one run, and the filtered rail lists the one in its run.
  */
-export function usePair(pairKey: string | null, runId: number | null = null) {
-  return useQuery({
-    // Extends keys.pair(), so invalidating that prefix still refetches this.
-    queryKey: [...keys.pair(pairKey ?? ""), runId] as const,
-    queryFn: () =>
-      request<PairDetail>(
-        runId === null
-          ? `/api/review/pairs/${pairKey}`
-          : `/api/review/pairs/${pairKey}?run_id=${runId}`,
-      ),
-    enabled: !!pairKey,
+export function usePairs(pairKeys: string[], runId: number | null = null) {
+  return useQueries({
+    queries: pairKeys.map((pairKey) => ({
+      // Extends keys.pair(), so invalidating that prefix still refetches this.
+      queryKey: [...keys.pair(pairKey), runId] as const,
+      queryFn: () =>
+        request<PairDetail>(
+          runId === null
+            ? `/api/review/pairs/${pairKey}`
+            : `/api/review/pairs/${pairKey}?run_id=${runId}`,
+        ),
+    })),
   });
 }
 
@@ -306,6 +367,66 @@ export function useRecordDecision(runId: number | null): RecordDecision {
   });
 }
 
+/** The current review cycle and what a new one would archive. */
+export function useCycle(enabled: boolean) {
+  return useQuery({
+    queryKey: keys.cycle,
+    queryFn: () => request<CycleSummary>("/api/review/cycle"),
+    enabled,
+    // The warning must count what is there now, including a colleague's work.
+    staleTime: 0,
+  });
+}
+
+/**
+ * Archive the current cycle and start an empty one, for the whole team.
+ * `runIds` are the runs the warning listed: the server refuses if a run
+ * landed since, so nothing is archived that nobody was warned about.
+ */
+export function useStartCycle() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ reason, runIds }: { reason: string; runIds: number[] }) =>
+      request<CycleSummary>("/api/review/cycle", {
+        method: "POST",
+        body: JSON.stringify({ reason, run_ids: runIds }),
+      }),
+    onSettled: () => {
+      // The queue, every pair, the runs and the cycle all changed.
+      client.invalidateQueries();
+    },
+  });
+}
+
+export interface BulkPassResult {
+  passed: string[];
+  /** Pair key to why it was left alone: "not_found", "not_low", "blacklist" or "decided". */
+  skipped: Record<string, string>;
+}
+
+/**
+ * Pass many Low matches in one request. The server passes only Low matches
+ * still without an outcome, so a stale list cannot overwrite anyone's Fail.
+ */
+export function useBulkPass(runId: number | null) {
+  const client = useQueryClient();
+  const query = runId === null ? "" : `?run_id=${runId}`;
+  return useMutation({
+    mutationFn: (pairKeys: string[]) =>
+      request<BulkPassResult>(`/api/review/bulk-pass${query}`, {
+        method: "POST",
+        body: JSON.stringify({ pair_keys: pairKeys }),
+      }),
+    onSettled: (data) => {
+      for (const key of data?.passed ?? []) {
+        client.invalidateQueries({ queryKey: keys.pair(key) });
+      }
+      client.invalidateQueries({ queryKey: keys.queue(runId) });
+      client.invalidateQueries({ queryKey: keys.runs });
+    },
+  });
+}
+
 /**
  * The three downloads a run can produce. They are genuinely different files,
  * and the distinction matters: `pending` is the worklist and omits anything
@@ -331,6 +452,21 @@ export type OutcomeExport = "reviewed" | "confirmed";
  * An outcome file for one run, or -- with runId null -- for every run, each
  * pair listed once. The latter matches the review queue's "All runs" view.
  */
+/**
+ * The final result of every applicant reviewed so far. With dates
+ * (YYYY-MM-DD, inclusive), only those whose review was finished in that range.
+ */
+export async function exportApplicantResults(from?: string, to?: string) {
+  const params = new URLSearchParams();
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  const query = params.toString();
+  const { blob, filename } = await download(
+    query ? `/api/review/results?${query}` : "/api/review/results",
+  );
+  saveBlob(blob, filename);
+}
+
 export async function exportOutcomes(kind: OutcomeExport, runId: number | null) {
   if (runId !== null) return exportRun(runId, kind);
   const { blob, filename } = await download(`/api/outcomes/${kind}`);

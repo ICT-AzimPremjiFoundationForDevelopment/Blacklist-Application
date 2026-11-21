@@ -25,6 +25,12 @@
   --medium: #8a6400;
   --low: #5c6670;
 
+  /* Which classified list a match came from. */
+  --list-black: #1b1f24;
+  --list-black-soft: #e9ebee;
+  --list-blue: #1d5fb8;
+  --list-blue-soft: #e3eefc;
+
   --radius: 6px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -54,6 +60,11 @@
     --strong: #f0836e;
     --medium: #e0b44c;
     --low: #a2abb5;
+
+    --list-black: #e7eaee;
+    --list-black-soft: #2c3138;
+    --list-blue: #8cbcff;
+    --list-blue-soft: #182a44;
   }
 }
 
@@ -338,6 +349,29 @@ tbody tr:last-child td {
   color: var(--no-match);
 }
 
+.btn-danger {
+  color: var(--no-match);
+}
+
+/* "Sign in with Microsoft": a link styled as a button, since it navigates. */
+.btn-microsoft {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px;
+  font-size: 14.5px;
+  text-decoration: none;
+}
+
+.btn-microsoft[aria-disabled="true"] {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.btn-danger:hover:not(:disabled) {
+  border-color: var(--no-match);
+  background: var(--no-match-soft);
+}
+
 .empty {
   padding: 40px 16px;
   text-align: center;
@@ -364,14 +398,15 @@ tbody tr:last-child td {
 
 /* --- review layout ------------------------------------------------------- */
 
+/* The rail is wide enough for each row of filter buttons to sit on one line. */
 .review {
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr);
+  grid-template-columns: 480px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .review {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -382,18 +417,18 @@ tbody tr:last-child td {
 
 .rail {
   position: sticky;
-  top: 68px;
+  top: calc(68px + var(--notice-h, 0px));
   overflow: hidden;
 }
 
 .rail-list {
-  max-height: calc(100vh - 220px);
+  max-height: calc(100vh - 220px - var(--notice-h, 0px));
   overflow-y: auto;
 }
 
 .rail-item {
   display: grid;
-  grid-template-columns: 26px 15px minmax(0, 1fr) 16px;
+  grid-template-columns: 26px 15px minmax(0, 1fr) auto 22px;
   gap: 7px;
   align-items: center;
   width: 100%;
@@ -417,9 +452,92 @@ tbody tr:last-child td {
 
 /* Already-reviewed rows recede, but keep their bucket hue -- dimming by
    opacity rather than overriding the colour, so the one signal does not
-   erase the other. */
-.rail-item.done {
+   erase the other. The outcome badge stays at full strength: it is what the
+   reviewer scans the list for. */
+.rail-item.done > :not(.verdict-mark) {
   opacity: 0.6;
+}
+
+.change-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 16px;
+  vertical-align: 1px;
+}
+
+.change-new {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.change-updated {
+  background: var(--unsure-soft);
+  color: var(--unsure);
+}
+
+.latest-chip .change-tag {
+  margin-left: 0;
+}
+
+.latest-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.listing-details {
+  border-top: 1px solid var(--border);
+  padding: 14px 16px 16px;
+}
+
+.listing-details h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.listing-details dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+
+.listing-details dl > .wide {
+  grid-column: 1 / -1;
+}
+
+.listing-details dt {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  margin-bottom: 2px;
+}
+
+.listing-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rail-item .rail-score {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  min-width: 34px;
+  text-align: right;
 }
 
 .rail-item .pos {
@@ -461,6 +579,73 @@ tbody tr:last-child td {
 .b-low .who-name {
   color: var(--low);
 }
+/* No match: passed the check. Green on the mark only; the name stays plain. */
+.b-none .bucket-mark {
+  color: var(--match);
+}
+
+/* Bucket filters, which are also the legend. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.filter-chip:hover {
+  border-color: var(--border-strong);
+}
+.filter-chip.on {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.filter-chip .count {
+  font-family: var(--mono);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The list filters sit above the buckets; no rule between the two rows. */
+.list-filters {
+  padding-bottom: 6px;
+  border-bottom: 0;
+}
+.list-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+.list-chip-black .list-swatch {
+  background: var(--list-black);
+}
+.list-chip-blue .list-swatch {
+  background: var(--list-blue);
+}
+.list-chip-black.on {
+  color: var(--list-black);
+  background: var(--list-black-soft);
+  border-color: var(--list-black);
+}
+.list-chip-blue.on {
+  color: var(--list-blue);
+  background: var(--list-blue-soft);
+  border-color: var(--list-blue);
+}
 
 .b-strong .who-name,
 .b-medium .who-name {
@@ -470,23 +655,37 @@ tbody tr:last-child td {
 /* The verdict is a glyph, not just a colour.
    --strong and --no-match are the same red, and --medium and --unsure the
    same amber, so if both the name and this marker carried only hue, a red
-   name meaning "strong candidate" would sit beside a red dot meaning "not a
-   match". The shape is what separates them. */
+   name meaning "strong candidate" would sit beside a red mark meaning
+   "Fail". The shape is what separates them.
+   Pass (not_match) is green and Fail (match) red. */
+/* A filled badge once decided; an empty dashed ring while pending. */
 .verdict-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--text-faint);
   font-size: 12px;
+  font-weight: 700;
   line-height: 1;
-  text-align: center;
   color: var(--text-faint);
 }
 
-.verdict-mark.v-match {
-  color: var(--match);
-}
 .verdict-mark.v-not_match {
-  color: var(--no-match);
+  border: none;
+  background: var(--match);
+  color: var(--surface);
+}
+.verdict-mark.v-match {
+  border: none;
+  background: var(--no-match);
+  color: var(--surface);
 }
 .verdict-mark.v-unsure {
-  color: var(--unsure);
+  border: none;
+  background: var(--unsure);
+  color: var(--surface);
 }
 
 /* --- pair comparison ----------------------------------------------------- */
@@ -539,6 +738,23 @@ tbody tr:last-child td {
   flex-wrap: wrap;
 }
 
+/* Which classified list the match is on, across the top of the comparison.
+   A left rule as well as a tint, so it reads without relying on colour. */
+.list-banner {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  border-left: 4px solid currentColor;
+  font-weight: 600;
+}
+.list-black {
+  color: var(--list-black);
+  background: var(--list-black-soft);
+}
+.list-blue {
+  color: var(--list-blue);
+  background: var(--list-blue-soft);
+}
+
 .headline .total {
   font-family: var(--mono);
   font-size: 22px;
@@ -557,6 +773,61 @@ tbody tr:last-child td {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: 0 -2px 12px rgb(0 0 0 / 0.06);
+}
+
+/* --- one applicant, several matches -------------------------------------- */
+
+/* Each match is a comparison with its own decision under it. With more than
+   one on screen a sticky bar would stack over the next match, so it sits in
+   the flow instead. */
+.matches {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.match .decide {
+  position: static;
+  margin-top: 8px;
+  box-shadow: none;
+}
+.decide-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.match .decide-active {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.match-label {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.outcome-card {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 4px solid currentColor;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.outcome-card strong {
+  font-size: 15px;
+}
+.outcome-pass {
+  color: var(--match);
+}
+.outcome-fail {
+  color: var(--no-match);
+}
+.outcome-pending {
+  color: var(--text-dim);
+}
+.outcome-card .dim {
+  color: var(--text-dim);
 }
 
 .verdicts {
@@ -591,12 +862,13 @@ tbody tr:last-child td {
   border-color: currentColor;
 }
 
-.verdict-btn.on-match {
+/* Pass (not_match) is green, Fail (match) red. */
+.verdict-btn.on-not_match {
   color: var(--match);
   border-color: var(--match);
   background: var(--match-soft);
 }
-.verdict-btn.on-not_match {
+.verdict-btn.on-match {
   color: var(--no-match);
   border-color: var(--no-match);
   background: var(--no-match-soft);
@@ -719,4 +991,204 @@ textarea.notes {
 
 .scroll-x {
   overflow-x: auto;
+}
+
+/* Bulk Pass, under the bucket filters while Low is selected. */
+.bulk-pass {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* With matches to pass: a highlighted call-out, not a faint footnote. */
+.bulk-pass-active {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 10px 14px;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  border: 1px solid var(--accent);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+/* The confirm step: a warning colour so it reads as "are you sure?". */
+.bulk-pass-confirming {
+  border-color: var(--unsure);
+  background: var(--unsure-soft);
+}
+
+.bulk-pass-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bulk-pass-title {
+  font-size: 14.5px;
+}
+
+.bulk-pass-actions {
+  gap: 8px;
+}
+
+.bulk-pass-active .btn {
+  padding: 8px 16px;
+  font-size: 14px;
+}
+
+.btn-pass-all {
+  background: var(--match);
+  border-color: var(--match);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.btn-pass-all:hover:not(:disabled) {
+  background: var(--match);
+  filter: brightness(1.08);
+}
+
+/* Results download: an optional review-date range beside the button. */
+.results-download {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: 14px;
+  font-size: 12.5px;
+}
+.results-download label {
+  min-height: 28px;
+}
+.results-download input[type="date"] {
+  padding: 3px 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+/* Sort, in the Applicants heading. */
+.sort-control {
+  font-size: 12.5px;
+}
+.sort-control select {
+  padding: 3px 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+/* --- classified list changed (Admission Team) ------------------------------ */
+
+.list-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  background: var(--accent-soft);
+  color: var(--text);
+  border-bottom: 1px solid var(--accent);
+  font-size: 13.5px;
+  /* Under the top bar, so it stays in view when Review scrolls to the open applicant. */
+  position: sticky;
+  top: 52px;
+  z-index: 19;
+}
+
+.list-notice > span:first-child {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.list-notice a.btn {
+  text-decoration: none;
+}
+
+.replace-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--unsure-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.replace-confirm > span:first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+/* The review cycle line under the Review heading, and the warning shown
+   before a new cycle archives everything. */
+.cycle {
+  margin-bottom: 14px;
+  font-size: 12.5px;
+}
+
+.cycle-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.cycle-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 14px 16px;
+  font-size: 13.5px;
+  border: 1px solid var(--unsure);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--unsure-soft);
+}
+
+.cycle-warning p,
+.cycle-warning ul {
+  margin: 0;
+}
+
+.cycle-warning ul {
+  padding-left: 20px;
+}
+
+.cycle-warning-title {
+  font-size: 14.5px;
+}
+
+.cycle-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 520px;
+}
+
+.cycle-reason textarea {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  resize: vertical;
 }

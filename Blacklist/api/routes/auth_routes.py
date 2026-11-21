@@ -6,6 +6,8 @@ the session cookie -- see auth/entra.py for why.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
@@ -14,6 +16,18 @@ from ..auth import Role, build_provider, issue, resolve, revoke, select_role
 from ..deps import Config, Db, Me
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+log = logging.getLogger("namematch.auth")
+
+# The web app's sign-in screen, and the reasons it knows how to explain.
+# Only these fixed codes travel in the URL -- never an identity provider's
+# message, which the sign-in page would otherwise be rendering verbatim.
+SIGN_IN_PATH = "/signin"
+
+
+def _to_sign_in(reason: str) -> RedirectResponse:
+    return RedirectResponse(
+        f"{SIGN_IN_PATH}?error={reason}", status_code=status.HTTP_303_SEE_OTHER
+    )
 
 
 def _set_session_cookie(response: Response, cfg, value: str) -> None:
@@ -48,7 +62,19 @@ async def login(request: Request, cfg: Config):
 @router.api_route("/callback", methods=["GET", "POST"], name="auth_callback")
 async def callback(request: Request, db: Db, cfg: Config):
     provider = build_provider(cfg)
-    principal = await provider.complete_login(request)
+    # A provider with a redirect flow (Entra) lands a *browser* here, coming
+    # back from the identity provider's own page: it needs to be sent on into
+    # the app, not shown JSON. The dev provider is called by the app's own
+    # fetch(), which reads the JSON. The cookie is set the same way for both.
+    browser = provider.name != "dev"
+
+    try:
+        principal = await provider.complete_login(request)
+    except HTTPException as error:
+        if not browser:
+            raise
+        log.warning("login failed at the identity provider: %s", error.detail)
+        return _to_sign_in("login_failed")
 
     if not principal.available_roles:
         # Authenticated but in neither group. Audited as a denial, because
@@ -63,6 +89,8 @@ async def callback(request: Request, db: Db, cfg: Config):
             provider=provider.name,
         )
         db.commit()
+        if browser:
+            return _to_sign_in("no_role")
         return JSONResponse(
             {
                 "detail": "Your account is not a member of either application "
@@ -88,6 +116,13 @@ async def callback(request: Request, db: Db, cfg: Config):
         role_choice_required=only is None,
     )
     db.commit()
+
+    if browser:
+        # To the app root, which routes by role -- or shows the role chooser
+        # when this session was issued acting as neither.
+        response: Response = RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
+        _set_session_cookie(response, cfg, cookie)
+        return response
 
     response = JSONResponse(
         {

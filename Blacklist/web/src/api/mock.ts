@@ -15,16 +15,24 @@
  * client.ts, and only when VITE_API_MOCK=1.
  */
 
+import { FEATURE_BULK_PASS_BLACKLIST } from "../features";
+import { NO_MATCH_LABEL, groupByApplicant, isComplete } from "./applicants";
+import type { ApplicantGroup } from "./applicants";
 import type {
+  CycleSummary,
   Decision,
   FieldCompare,
   Job,
+  ListingDetails,
+  ListType,
   PairDetail,
   PairSummary,
+  PreviousVersion,
   ReviewQueue,
   Role,
   Run,
   Session,
+  UnmatchedApplicant,
   UploadedFile,
   Verdict,
 } from "./types";
@@ -35,6 +43,14 @@ interface Store {
   session: Session | null;
   /** pair_key -> outcomes, oldest first. The last is the current one. */
   decisions: Record<string, Decision[]>;
+  /** The classified file uploaded in the mock, which replaced the fixture one. */
+  uploads?: UploadedFile[];
+  /** The active classified-list version; null once it has been deleted. */
+  activeBlacklist?: number | null;
+  /** file_id -> when it was last made active. */
+  activatedAt?: Record<string, string>;
+  /** The latest review cycle started in the mock. */
+  cycle?: CycleSummary["cycle"];
 }
 
 function load(): Store {
@@ -106,7 +122,39 @@ function mobile(r: () => number): string {
 
 interface Seeded {
   summary: PairSummary;
-  detail: Omit<PairDetail, "decision" | "history" | "verdict">;
+  detail: Omit<PairDetail, "decision" | "history" | "verdict" | "previous">;
+}
+
+/** Listing details for a mock classified record; every fifth has none. */
+function mockListing(position: number): ListingDetails {
+  const r = rng(7919 * position);
+  const pick = <T,>(items: T[]) => items[Math.floor(r() * items.length)]!;
+  if (position % 5 === 0) {
+    return {
+      spoc_reference: null, created_by: null, created_date: null, last_modified_by: null,
+      last_modified_date: null, reason: null, comments: null, campus: null,
+    };
+  }
+  const people = ["Anitha R.", "Suresh K.", "Meera Pillai", "Rahul Desai"];
+  const day = (month: number) =>
+    `2025-${String(month).padStart(2, "0")}-${String(1 + Math.floor(r() * 28)).padStart(2, "0")}`;
+  const created = 1 + Math.floor(r() * 6);
+  const modified = r() < 0.6;
+  return {
+    spoc_reference: `SPOC-${String(1000 + Math.floor(r() * 9000))}`,
+    created_by: pick(people),
+    created_date: day(created),
+    last_modified_by: modified ? pick(people) : null,
+    last_modified_date: modified ? `${day(created + 1 + Math.floor(r() * 5))} 1${Math.floor(r() * 8)}:30` : null,
+    reason: pick([
+      "Misconduct during the previous programme",
+      "Fee default",
+      "Submitted forged documents",
+      "Asked to be withdrawn by the sponsoring partner",
+    ]),
+    comments: r() < 0.5 ? pick(["Reviewed by the campus committee.", "Escalated to the registrar.", "Follow up with the SPOC before admitting."]) : null,
+    campus: pick(["Bengaluru", "Bhopal", "Dehradun", "Kalaburagi", "Udham Singh Nagar"]),
+  };
 }
 
 function buildPairs(): Seeded[] {
@@ -292,25 +340,33 @@ function buildPairs(): Seeded[] {
       }
       if (coverage < 0.5) flags.push("low_coverage");
 
+      // Every fourth pair from the Blue list. From position, not from r(), so
+      // the rest of the generated data stays as it was.
+      const listType: ListType = position % 4 === 0 ? "blue" : "black";
+
       out.push({
         summary: {
           pair_key: `mock${String(position).padStart(4, "0")}`,
           queue_position: position,
           run_id: runId,
+          applicant_key: `applicant${String(position).padStart(4, "0")}`,
           bucket,
           total: Number(total.toFixed(2)),
           admission_name: admissionName,
           blacklist_name: blacklistName,
+          list_type: listType,
           verdict: null,
         },
         detail: {
           pair_key: `mock${String(position).padStart(4, "0")}`,
           queue_position: position,
           run_id: runId,
+          applicant_key: `applicant${String(position).padStart(4, "0")}`,
           bucket,
           total: Number(total.toFixed(2)),
           admission_name: admissionName,
           blacklist_name: blacklistName,
+          list_type: listType,
           coverage: Number(coverage.toFixed(2)),
           rank: 1,
           // finalFields, not an earlier build: the name agreement is raised
@@ -324,9 +380,30 @@ function buildPairs(): Seeded[] {
           admission_key: `U${String(1000 + position).padStart(5, "0")}`,
           blacklist_row: 2 + Math.floor(r() * 200),
           blacklist_key: String(1 + Math.floor(r() * 200)),
+          listing: mockListing(position),
         },
       });
     }
+  }
+
+  // Every seventh pair is a second match for the applicant before it: same
+  // applicant, a different classified-list record. Applied after generation,
+  // so the random stream -- and every other pair -- is unchanged.
+  for (let i = 6; i < out.length; i += 7) {
+    const prev = out[i - 1]!;
+    const pair = out[i]!;
+    if (prev.summary.run_id !== pair.summary.run_id) continue;
+    const byField = new Map(prev.detail.fields.map((f) => [f.field, f.admission]));
+    for (const target of [pair.summary, pair.detail]) {
+      target.applicant_key = prev.summary.applicant_key;
+      target.admission_name = prev.summary.admission_name;
+    }
+    Object.assign(pair.detail, {
+      rank: 2,
+      admission_row: prev.detail.admission_row,
+      admission_key: prev.detail.admission_key,
+      fields: pair.detail.fields.map((f) => ({ ...f, admission: byField.get(f.field) ?? null })),
+    });
   }
 
   // The real pair from the project's own data, so the screen can be checked
@@ -364,7 +441,71 @@ function buildPairs(): Seeded[] {
   return out;
 }
 
+/** Applicants nothing on the classified list came close to. Own generator, so the pairs are unchanged. */
+function buildUnmatched(): UnmatchedApplicant[] {
+  const r = rng(20261103);
+  const out: UnmatchedApplicant[] = [];
+  for (const [runId, count] of [
+    [1, 40],
+    [2, 14],
+  ] as const) {
+    for (let i = 0; i < count; i += 1) {
+      const n = out.length + 1;
+      const first = FIRST[Math.floor(r() * FIRST.length)]!;
+      const last = LAST[Math.floor(r() * LAST.length)]!;
+      out.push({
+        applicant_key: `unmatched${String(n).padStart(4, "0")}`,
+        run_id: runId,
+        admission_name: `${first} ${last}`,
+        admission_row: 300 + n,
+        admission_key: `U${String(3000 + n).padStart(5, "0")}`,
+        fields: {
+          name: `${first} ${last}`,
+          father: `${FIRST[Math.floor(r() * FIRST.length)]} ${last}`,
+          mother: r() < 0.3 ? null : `${FIRST[Math.floor(r() * FIRST.length)]} ${last}`,
+          dob: r() < 0.2 ? null : dob(r),
+          mobile: r() < 0.15 ? null : mobile(r),
+        },
+        previous: null,
+      });
+    }
+  }
+  return out;
+}
+
 const PAIRS = buildPairs();
+const UNMATCHED = buildUnmatched();
+
+// One run-2 applicant whose mobile was corrected since run 1, so the
+// "Previous version" panel has something to show in mock mode.
+const PREVIOUS = new Map<string, PreviousVersion>();
+{
+  const edited = PAIRS.find((p) => p.summary.run_id === 2);
+  if (edited) {
+    const mobileField = edited.detail.fields.find((f) => f.field === "mobile");
+    PREVIOUS.set(edited.summary.pair_key, {
+      admission_key: edited.detail.admission_key ?? "U01080",
+      previous_run_id: 1,
+      changes: [{ field: "mobile", before: "9447281301", after: mobileField?.admission ?? null }],
+      same_entry: [
+        {
+          verdict: "match",
+          reviewer: "A. Reviewer",
+          reviewer_email: "reviewer@example.org",
+          decided_at: "2026-10-02T11:04:00",
+          notes: "Same DOB and mobile.",
+          run_id: 1,
+          blacklist_name: edited.summary.blacklist_name,
+          blacklist_key: edited.detail.blacklist_key,
+          list_type: edited.summary.list_type,
+          bucket: edited.summary.bucket,
+          total: edited.summary.total,
+        },
+      ],
+      elsewhere: [],
+    });
+  }
+}
 const BY_KEY = new Map(PAIRS.map((p) => [p.summary.pair_key, p]));
 
 /** Counted from the pairs, so the Runs screen agrees with the queue. */
@@ -407,12 +548,22 @@ const FILES: UploadedFile[] = [
   },
 ];
 
+// Uploads and activations made in the mock are kept, so switching to the
+// Admission Team -- or reloading -- still sees the version made active.
+FILES.push(...(store.uploads ?? []));
+if (store.activeBlacklist !== undefined) {
+  for (const f of FILES) {
+    if (f.kind === "blacklist") f.is_active = f.file_id === store.activeBlacklist;
+  }
+}
+
 const RUNS: Run[] = [
   {
     run_id: 1,
     created_at: "2026-09-30T11:05:12Z",
     list_count: 202,
     new_count: 2004,
+    scored_count: 2004,
     pair_count: pairCountFor(1),
     buckets: bucketCountsFor(1),
     decided: 0,
@@ -424,6 +575,8 @@ const RUNS: Run[] = [
     created_at: "2026-10-01T08:41:03Z",
     list_count: 202,
     new_count: 640,
+    // Run 2 re-submitted the same admissions: most were unchanged.
+    scored_count: 118,
     pair_count: pairCountFor(2),
     buckets: bucketCountsFor(2),
     decided: 0,
@@ -431,6 +584,25 @@ const RUNS: Run[] = [
     admission_file_id: 2,
   },
 ];
+
+/** A started job runs for MOCK_SCORING_MS, after a moment in the queue. */
+const MOCK_SCORING_MS = 6000;
+
+function advanceJob(job: Job) {
+  if (job.state !== "queued" && job.state !== "running") return;
+  const elapsed = Date.now() - new Date(job.created_at!).getTime() - 1000;
+  if (elapsed < 0) return;
+  job.state = "running";
+  job.started_at ??= new Date().toISOString();
+  job.progress_done = Math.min(
+    job.progress_total,
+    Math.round((elapsed / MOCK_SCORING_MS) * job.progress_total),
+  );
+  if (job.progress_done >= job.progress_total) {
+    job.state = "done";
+    job.finished_at = new Date().toISOString();
+  }
+}
 
 const JOBS: Job[] = [
   {
@@ -471,11 +643,16 @@ function queue(runId: number | null): ReviewQueue {
     // Queue order is position, always. Fixed when the run was created, and
     // later runs have higher positions, so they append rather than interleave.
     .sort((a, b) => a.summary.queue_position - b.summary.queue_position)
-    .map((p) => ({ ...p.summary, verdict: current(p.summary.pair_key)?.verdict ?? null }));
+    .map((p) => ({
+      ...p.summary,
+      verdict: current(p.summary.pair_key)?.verdict ?? null,
+      change: changeOf(p.summary.run_id, PREVIOUS.has(p.summary.pair_key)),
+    }));
 
   const outstanding = pairs.find((p) => p.verdict === null);
   return {
     run_id: runId,
+    latest_run_id: LATEST_RUN,
     total: pairs.length,
     decided: pairs.filter((p) => p.verdict !== null).length,
     // Falls back to the last pair when everything is decided, so the reviewer
@@ -483,7 +660,19 @@ function queue(runId: number | null): ReviewQueue {
     resume_position:
       outstanding?.queue_position ?? pairs[pairs.length - 1]?.queue_position ?? 1,
     pairs,
+    unmatched: UNMATCHED.filter((u) => runId === null || u.run_id === runId).map((u) => ({
+      ...u,
+      change: changeOf(u.run_id, false),
+    })),
   };
+}
+
+/** The mock's latest run brought its applicants in; one of them was edited. */
+const LATEST_RUN = Math.max(...PAIRS.map((p) => p.summary.run_id));
+
+function changeOf(runId: number, edited: boolean): "new" | "updated" | null {
+  if (runId !== LATEST_RUN) return null;
+  return edited ? "updated" : "new";
 }
 
 export async function mockFetch(
@@ -567,9 +756,87 @@ export async function mockFetch(
   const isOwner = roles.includes("Blacklist Owner");
   const isAdmission = roles.includes("Admission Team");
 
+  if (path === "/api/blacklist-files" && method === "POST") {
+    if (!isOwner) return json({ detail: "requires role: Blacklist Owner" }, 403);
+    const file = (init.body as FormData).get("file") as File;
+    const row: UploadedFile = {
+      file_id: Math.max(0, ...FILES.map((f) => f.file_id)) + 1,
+      kind: "blacklist",
+      original_name: file.name,
+      sha256: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(""),
+      byte_size: file.size,
+      // The mock does not open the workbook, so it cannot count the rows.
+      row_count: null,
+      sheet_name: null,
+      uploaded_by_email: store.session.email,
+      uploaded_at: new Date().toISOString(),
+      // The only classified file, so active at once; it replaces the last one.
+      is_active: true,
+    };
+    for (let i = FILES.length - 1; i >= 0; i--) {
+      if (FILES[i]!.kind === "blacklist") FILES.splice(i, 1);
+    }
+    FILES.push(row);
+    store.uploads = [row];
+    store.activeBlacklist = row.file_id;
+    store.activatedAt = { ...store.activatedAt, [row.file_id]: row.uploaded_at };
+    save(store);
+    return json(row, 201);
+  }
+
+  const activateMatch = /^\/api\/blacklist-files\/(\d+)\/activate$/.exec(path ?? "");
+  if (activateMatch && method === "POST") {
+    if (!isOwner) return json({ detail: "requires role: Blacklist Owner" }, 403);
+    const fileId = Number(activateMatch[1]);
+    const row = FILES.find((f) => f.kind === "blacklist" && f.file_id === fileId);
+    if (!row) return json({ detail: "no such file" }, 404);
+    for (const f of FILES) if (f.kind === "blacklist") f.is_active = f === row;
+    store.activeBlacklist = fileId;
+    store.activatedAt = { ...store.activatedAt, [fileId]: new Date().toISOString() };
+    save(store);
+    return json(row);
+  }
+
   if (path === "/api/blacklist-files") {
     if (!isOwner) return json({ detail: "requires role: Blacklist Owner" }, 403);
     return json(FILES.filter((f) => f.kind === "blacklist"));
+  }
+
+  if (path === "/api/blacklist-status") {
+    const row = FILES.find((f) => f.kind === "blacklist" && f.is_active);
+    return json({
+      active: row
+        ? {
+            version: row.file_id,
+            activated_at: store.activatedAt?.[row.file_id] ?? row.uploaded_at,
+            row_count: row.row_count,
+          }
+        : null,
+    });
+  }
+
+  if (path === "/api/admission-files" && method === "POST") {
+    if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
+    const file = (init.body as FormData).get("file") as File;
+    const row: UploadedFile = {
+      file_id: Math.max(0, ...FILES.map((f) => f.file_id)) + 1,
+      kind: "admission",
+      original_name: file.name,
+      sha256: Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(""),
+      byte_size: file.size,
+      // The mock does not open the workbook, so it cannot count the rows.
+      row_count: null,
+      sheet_name: null,
+      uploaded_by_email: store.session.email,
+      uploaded_at: new Date().toISOString(),
+      is_active: false,
+    };
+    // One applicant file for the whole team: an upload replaces it.
+    for (let i = FILES.length - 1; i >= 0; i--) {
+      if (FILES[i]!.kind === "admission") FILES.splice(i, 1);
+    }
+    FILES.push(row);
+    return json(row, 201);
   }
 
   if (path === "/api/admission-files") {
@@ -577,11 +844,84 @@ export async function mockFetch(
     return json(FILES.filter((f) => f.kind === "admission"));
   }
 
+  // A fixture file comes back on reload; an upload made in the mock does not.
+  const deleteMatch = /^\/api\/(blacklist|admission)-files\/(\d+)$/.exec(path ?? "");
+  if (deleteMatch && method === "DELETE") {
+    const kind = deleteMatch[1]!;
+    if (kind === "blacklist" ? !isOwner : !isAdmission) {
+      return json({ detail: "forbidden" }, 403);
+    }
+    const index = FILES.findIndex(
+      (f) => f.kind === kind && f.file_id === Number(deleteMatch[2]),
+    );
+    if (index < 0) return json({ detail: "no such file" }, 404);
+    const [removed] = FILES.splice(index, 1);
+    if (store.uploads?.some((f) => f.file_id === removed!.file_id)) {
+      store.uploads = store.uploads.filter((f) => f.file_id !== removed!.file_id);
+    }
+    if (removed!.is_active) store.activeBlacklist = null;
+    save(store);
+    return new Response(null, { status: 204 });
+  }
+
+  // Starting a run queues a job that counts up and finishes, like the
+  // server's worker. The mock cannot score, so no new matches appear: the
+  // review queue stays the fixture one.
+  if (path === "/api/runs" && method === "POST") {
+    if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
+    const body = JSON.parse(String(init.body ?? "{}")) as { admission_file_id?: number };
+    const file = FILES.find(
+      (f) => f.kind === "admission" && f.file_id === body.admission_file_id,
+    );
+    if (!file) return json({ detail: "no such file" }, 404);
+    const list = FILES.find((f) => f.kind === "blacklist" && f.is_active);
+    if (!list) {
+      return json(
+        {
+          detail:
+            "no blacklist version is active. A Blacklist Owner has to upload " +
+            "the classified file before applicant lists can be scored.",
+        },
+        409,
+      );
+    }
+    const open = JOBS.find(
+      (j) =>
+        j.admission_file_id === file.file_id &&
+        j.blacklist_file_id === list.file_id &&
+        (j.state === "queued" || j.state === "running"),
+    );
+    if (open) {
+      return json(
+        { detail: `this file is already queued against the active blacklist as job ${open.job_id}` },
+        409,
+      );
+    }
+    const job: Job = {
+      job_id: Math.max(0, ...JOBS.map((j) => j.job_id)) + 1,
+      state: "queued",
+      admission_file_id: file.file_id,
+      blacklist_file_id: list.file_id,
+      run_id: null,
+      progress_done: 0,
+      progress_total: file.row_count ?? 500,
+      error: null,
+      created_at: new Date().toISOString(),
+      started_at: null,
+      finished_at: null,
+    };
+    JOBS.unshift(job);
+    return json(job, 202);
+  }
+
   if (path === "/api/runs") {
     return json(RUNS.map((r) => ({ ...r, decided: queue(r.run_id).decided })));
   }
 
-  if (path === "/api/jobs") return json(JOBS);
+  if (path === "/api/jobs") {
+    for (const job of JOBS) advanceJob(job);
+    return json(JOBS);
+  }
 
   const runMatch = /^\/api\/runs\/(\d+)$/.exec(path ?? "");
   if (runMatch) {
@@ -650,6 +990,108 @@ export async function mockFetch(
 
   // --- review ---------------------------------------------------------------
 
+  // One row per applicant. CSV here; the real server sends an .xlsx with a
+  // second sheet of the decision on each match.
+  if (path === "/api/review/results") {
+    if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
+    const from = params.get("from") ?? "";
+    const to = params.get("to") ?? "";
+    const ranged = Boolean(from || to);
+    if (from && to && from > to) return json({ detail: "the from date is after the to date" }, 422);
+    // The local calendar day of the applicant's latest decision.
+    const reviewedOn = (g: ApplicantGroup) => {
+      const times = g.pairs.map((p) => current(p.pair_key)?.decided_at ?? "").sort();
+      const last = times.at(-1);
+      if (!last) return "";
+      const d = new Date(last);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    // Same rules as the server: reviewed applicants only, No Match only without a range.
+    const groups = groupByApplicant(queue(null).pairs, ranged ? [] : UNMATCHED).filter((g) => {
+      if (g.unmatched) return true;
+      if (!isComplete(g)) return false;
+      const day = reviewedOn(g);
+      return (!from || day >= from) && (!to || day <= to);
+    });
+    if (!groups.length) {
+      return json(
+        { detail: ranged ? "no applicants were reviewed in this date range" : "no applicants have been reviewed yet" },
+        404,
+      );
+    }
+    const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+    const rows = groups.map((g) => {
+      const failed = g.pairs.filter((p) => p.verdict === "match").length;
+      // The newest note across this applicant's matches. Mock timestamps all
+      // come from this one writer, so they sort as time.
+      const notes = g.pairs
+        .map((p) => current(p.pair_key))
+        .filter((d): d is Decision => !!d?.notes)
+        .sort((a, b) => (a.decided_at ?? "").localeCompare(b.decided_at ?? ""));
+      const comments = g.unmatched ? NO_MATCH_LABEL : (notes.at(-1)?.notes ?? "");
+      return [g.admission_name, failed ? "Fail" : "Pass", comments, g.pairs.length, failed, g.unmatched ? "" : reviewedOn(g)]
+        .map(escape)
+        .join(",");
+    });
+    return new Response(
+      [
+        ["Applicant", "Review Outcome", "Comments", "Matches", "Failed matches", "Reviewed on"].join(","),
+        ...rows,
+      ].join("\r\n"),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv",
+          "Content-Disposition": `attachment; filename="applicant_results${ranged ? `_${from || "start"}_to_${to || "today"}` : ""}.mock.csv"`,
+        },
+      },
+    );
+  }
+
+  // The mock cannot archive its fixture runs, so a new cycle here only
+  // clears the outcomes -- enough to see the warning and the empty review.
+  if (path === "/api/review/cycle") {
+    if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
+    if (method === "POST") {
+      const body = JSON.parse(String(init.body ?? "{}")) as { reason?: string };
+      if (!body.reason?.trim()) {
+        return json({ detail: "a reason is required to start a new review cycle" }, 422);
+      }
+      store.decisions = {};
+      store.cycle = {
+        cycle_id: (store.cycle?.cycle_id ?? 0) + 1,
+        started_at: new Date().toISOString(),
+        started_by: store.session?.display_name ?? "A Reviewer",
+        reason: body.reason.trim(),
+      };
+      save(store);
+    }
+    const all = queue(null);
+    const byApplicant = new Map<string, (Verdict | null)[]>();
+    for (const p of all.pairs) {
+      byApplicant.set(p.applicant_key, [...(byApplicant.get(p.applicant_key) ?? []), p.verdict]);
+    }
+    const done = (v: Verdict | null) => v === "match" || v === "not_match";
+    const reviewed = [...byApplicant.values()].filter((vs) => vs.every(done)).length;
+    const summary: CycleSummary = {
+      cycle: store.cycle ?? null,
+      run_ids: RUNS.map((r) => r.run_id).sort((a, b) => a - b),
+      applicants: byApplicant.size + all.unmatched.length,
+      applicants_reviewed: reviewed,
+      applicants_open: byApplicant.size - reviewed,
+      applicants_unmatched: all.unmatched.length,
+      matches_decided: all.pairs.filter((p) => done(p.verdict)).length,
+      matches_open: all.pairs.filter((p) => !done(p.verdict)).length,
+      reviewers: [
+        ...new Set(
+          Object.values(store.decisions).flatMap((list) => list.map((d) => d.reviewer)),
+        ),
+      ].sort(),
+      open_jobs: JOBS.filter((j) => j.state === "queued" || j.state === "running").length,
+    };
+    return json(summary, method === "POST" ? 201 : 200);
+  }
+
   if (path === "/api/review/queue") {
     if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
     const raw = params.get("run_id");
@@ -667,6 +1109,7 @@ export async function mockFetch(
       decision: all.length ? all[all.length - 1]! : null,
       // Newest first, current one excluded: these are the superseded ones.
       history: all.slice(0, -1).reverse(),
+      previous: PREVIOUS.get(seeded.summary.pair_key) ?? null,
     };
     return json(detail);
   }
@@ -696,6 +1139,42 @@ export async function mockFetch(
     store.decisions[key] = [...(store.decisions[key] ?? []), decision];
     save(store);
     return json(decision, 200);
+  }
+
+  if (path === "/api/review/bulk-pass" && method === "POST") {
+    if (!isAdmission) return json({ detail: "requires role: Admission Team" }, 403);
+    const body = JSON.parse(String(init.body ?? "{}")) as { pair_keys?: string[] };
+    if (!Array.isArray(body.pair_keys) || !body.pair_keys.length) {
+      return json({ detail: "pair_keys is empty" }, 422);
+    }
+    // Same rules as the server: only an undecided Low match is passed.
+    const passed: string[] = [];
+    const skipped: Record<string, string> = {};
+    const decidedAt = new Date().toISOString();
+    for (const key of new Set(body.pair_keys)) {
+      const seeded = BY_KEY.get(key);
+      if (!seeded) skipped[key] = "not_found";
+      else if (seeded.summary.bucket !== "low") skipped[key] = "not_low";
+      // The mock stands in for the server's flag with the client's.
+      else if (seeded.summary.list_type !== "blue" && !FEATURE_BULK_PASS_BLACKLIST)
+        skipped[key] = "blacklist";
+      else if (current(key)) skipped[key] = "decided";
+      else {
+        store.decisions[key] = [
+          ...(store.decisions[key] ?? []),
+          {
+            verdict: "not_match",
+            reviewer: store.session.display_name ?? store.session.email,
+            reviewer_email: store.session.email,
+            decided_at: decidedAt,
+            notes: "Bulk Pass: low-score match",
+          },
+        ];
+        passed.push(key);
+      }
+    }
+    save(store);
+    return json({ passed, skipped }, 200);
   }
 
   return json({ detail: `mock has no handler for ${method} ${path}` }, 404);

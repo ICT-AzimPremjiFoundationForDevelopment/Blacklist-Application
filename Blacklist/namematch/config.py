@@ -181,7 +181,13 @@ class MatchConfig:
 
     # --- output -----------------------------------------------------------
     max_candidates: int = 3
-    runner_up_margin: float = 10.0
+    """Matches kept per applicant, best first. Each one is reviewed, and any
+    Fail makes the applicant a Fail."""
+    runner_up_margin: float = 100.0
+    """How far below the best match another may score and still be kept.
+    100 -- the whole scale -- keeps every match that reaches a bucket: under
+    "any Fail is a Fail" a hidden match is one nobody reviews. It was 10 when
+    runners-up were alternatives to choose between."""
 
     # ---------------------------------------------------------------------
     def to_json(self) -> str:

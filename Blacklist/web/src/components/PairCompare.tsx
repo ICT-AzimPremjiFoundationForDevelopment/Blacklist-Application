@@ -1,5 +1,7 @@
-import type { FieldCompare, PairDetail } from "../api/types";
+import { BUCKET_LABEL, LISTING_LABEL, LIST_TYPE_LABEL } from "../api/types";
+import type { FieldCompare, ListingDetails, PairDetail } from "../api/types";
 import { Tag } from "./Layout";
+import PreviousVersion from "./PreviousVersion";
 
 const FIELD_LABEL: Record<FieldCompare["field"], string> = {
   name: "Name",
@@ -17,6 +19,48 @@ function Value({ text }: { text: string | null }) {
 }
 
 /**
+ * Who listed the student, when and why, from the classified file. The Black
+ * or Blue list is not repeated here: the banner above the table says it.
+ */
+/** Short facts first, then the two free-text fields across the card, then the audit trail. */
+const LISTING_ORDER: (keyof ListingDetails)[] = [
+  "spoc_reference",
+  "campus",
+  "reason",
+  "comments",
+  "created_by",
+  "created_date",
+  "last_modified_by",
+  "last_modified_date",
+];
+
+function ListingDetailsTable({ listing }: { listing: ListingDetails }) {
+  const keys = LISTING_ORDER;
+  const any = keys.some((key) => listing[key]);
+  return (
+    <div className="listing-details">
+      <h3>Classified Student Listing Details</h3>
+      {any ? (
+        <dl>
+          {keys.map((key) => (
+            <div key={key} className={key === "reason" || key === "comments" ? "wide" : undefined}>
+              <dt>{LISTING_LABEL[key]}</dt>
+              <dd>
+                <Value text={listing[key]} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="faint" style={{ margin: 0, fontSize: 12.5 }}>
+          The classified file has no listing details for this record.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * The two records side by side, one field per row.
  *
  * Laid out the way the review workbook is -- admission value, blacklist
@@ -30,15 +74,13 @@ export default function PairCompare({ pair }: { pair: PairDetail }) {
       <div className="card-head">
         <div className="headline">
           <span className="total">{pair.total.toFixed(1)}</span>
-          <Tag kind={pair.bucket}>{pair.bucket}</Tag>
-          <span className="dim">
-            coverage {pair.coverage.toFixed(2)}
-            {pair.rank > 1 && ` · runner-up (rank ${pair.rank})`}
-          </span>
+          <Tag kind={pair.bucket}>{BUCKET_LABEL[pair.bucket]}</Tag>
+          <span className="dim">coverage {pair.coverage.toFixed(2)}</span>
         </div>
-        <span className="mono faint">
-          run {pair.run_id} · position {pair.queue_position}
-        </span>
+      </div>
+
+      <div className={`list-banner list-${pair.list_type}`} role="status">
+        {LIST_TYPE_LABEL[pair.list_type]}
       </div>
 
       <div className="scroll-x">
@@ -46,8 +88,13 @@ export default function PairCompare({ pair }: { pair: PairDetail }) {
           <thead>
             <tr>
               <th>Field</th>
-              <th>Admission</th>
-              <th>Blacklist</th>
+              <th>Applicant List</th>
+              <th>
+                Classified List{" "}
+                <span className="faint" style={{ fontWeight: 400 }}>
+                  ({pair.list_type === "blue" ? "Blue" : "Black"} list)
+                </span>
+              </th>
               <th style={{ textAlign: "right" }}>Score</th>
             </tr>
           </thead>
@@ -88,6 +135,9 @@ export default function PairCompare({ pair }: { pair: PairDetail }) {
         </table>
       </div>
 
+      {/* Older servers do not send it. */}
+      {pair.listing && <ListingDetailsTable listing={pair.listing} />}
+
       <div className="card-body" style={{ borderTop: "1px solid var(--border)" }}>
         <div className="row" style={{ gap: 6 }}>
           {pair.contradictions.length > 0 && (
@@ -115,13 +165,15 @@ export default function PairCompare({ pair }: { pair: PairDetail }) {
         </div>
 
         <p className="mono faint" style={{ margin: "10px 0 0", fontSize: 12 }}>
-          admission row {pair.admission_row}
-          {pair.admission_key && ` (id ${pair.admission_key})`} · blacklist row{" "}
+          applicant row {pair.admission_row}
+          {pair.admission_key && ` (id ${pair.admission_key})`} · classified row{" "}
           {pair.blacklist_row}
           {pair.blacklist_key && ` (id ${pair.blacklist_key})`} · pair{" "}
           {pair.pair_key.slice(0, 12)}
         </p>
       </div>
+
+      {pair.previous && <PreviousVersion previous={pair.previous} />}
     </div>
   );
 }

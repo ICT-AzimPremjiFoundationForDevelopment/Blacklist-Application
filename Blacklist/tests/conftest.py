@@ -31,15 +31,44 @@ from api.config import settings as settings_fn  # noqa: E402
 from api.deps import reset_engine  # noqa: E402
 
 
+# Set to a Postgres URL to run the API tests against Postgres instead of a
+# SQLite file per test, e.g.
+#   NAMEMATCH_TEST_DATABASE_URL=postgresql+psycopg://postgres:pw@localhost/namematch_test
+# Every table in that database is DROPPED before each test -- point it at a
+# database that exists only for this.
+TEST_DATABASE_URL = os.environ.get("NAMEMATCH_TEST_DATABASE_URL", "")
+
+
+def _wipe(url: str) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    from api.models import Base
+    from namematch import db as engine
+
+    eng = create_engine(url, poolclass=NullPool)
+    with eng.begin() as conn:
+        engine.metadata.drop_all(conn)
+        Base.metadata.drop_all(conn)
+    eng.dispose()
+
+
 @pytest.fixture
 def client(tmp_path: Path):
     """A TestClient on a database and upload store unique to this test."""
-    os.environ["NAMEMATCH_DATABASE_URL"] = (
-        f"sqlite+pysqlite:///{(tmp_path / 'test.db').as_posix()}"
-    )
+    from namematch import db as engine
+
+    if TEST_DATABASE_URL:
+        _wipe(TEST_DATABASE_URL)
+        os.environ["NAMEMATCH_DATABASE_URL"] = TEST_DATABASE_URL
+    else:
+        os.environ["NAMEMATCH_DATABASE_URL"] = (
+            f"sqlite+pysqlite:///{(tmp_path / 'test.db').as_posix()}"
+        )
     os.environ["NAMEMATCH_STORAGE_LOCAL_DIR"] = str(tmp_path / "uploads")
     settings_fn.cache_clear()
     reset_engine()
+    engine.dispose_engines()
 
     from api.main import app, create_schema
 
@@ -48,6 +77,7 @@ def client(tmp_path: Path):
         yield test_client
 
     reset_engine()
+    engine.dispose_engines()
     settings_fn.cache_clear()
 
 
@@ -112,11 +142,24 @@ def blacklist_bytes(n: int = 3) -> bytes:
     )
 
 
-def admission_bytes(n: int = 3) -> bytes:
+def admission_bytes(n: int = 3, prefix: str = "U") -> bytes:
+    """`n` applicants with admission IDs `{prefix}00001` onwards. The same
+    people under another prefix are different applicants who happen to have
+    identical data."""
     return workbook_bytes(
         ["user_id", "full_name", "father_name", "dob", "mobile"],
-        [[f"U{i:05d}", f"Person {i}", f"Father {i}", "01/01/1990", f"94472813{i:02d}"]
+        [[f"{prefix}{i:05d}", f"Person {i}", f"Father {i}", "01/01/1990", f"94472813{i:02d}"]
          for i in range(1, n + 1)],
+    )
+
+
+def applicants_bytes(people: list[tuple[str, int]]) -> bytes:
+    """An applicant file of exactly these people, each (prefix, number) the
+    same person admission_bytes makes for that prefix and number."""
+    return workbook_bytes(
+        ["user_id", "full_name", "father_name", "dob", "mobile"],
+        [[f"{prefix}{i:05d}", f"Person {i}", f"Father {i}", "01/01/1990", f"94472813{i:02d}"]
+         for prefix, i in people],
     )
 
 

@@ -5,6 +5,15 @@
 
 export type Role = "Blacklist Owner" | "Admission Team";
 
+/**
+ * What users see for each role. The values above are what the API sends and
+ * checks, so they stay; only the displayed name changes.
+ */
+export const ROLE_LABEL: Record<Role, string> = {
+  "Blacklist Owner": "Classified List Owner",
+  "Admission Team": "Admission Team",
+};
+
 export interface Session {
   subject: string;
   email: string;
@@ -35,6 +44,16 @@ export interface UploadedFile {
   is_active: boolean;
 }
 
+/** The classified-list version runs score against. Never its name or rows. */
+export interface BlacklistStatus {
+  active: {
+    /** The active file's id, as runs name it in blacklist_file_id. */
+    version: number;
+    activated_at: string;
+    row_count: number | null;
+  } | null;
+}
+
 export type JobState = "queued" | "running" | "done" | "failed";
 
 export interface Job {
@@ -56,6 +75,12 @@ export interface Run {
   created_at: string | null;
   list_count: number | null;
   new_count: number | null;
+  /**
+   * Of new_count, the applicants scored in this run. The rest were unchanged
+   * since an earlier run, whose results stand. Null for runs from before
+   * carry-over, which scored everyone.
+   */
+  scored_count: number | null;
   pair_count: number | null;
   buckets: { strong: number; medium: number; low: number };
   decided: number;
@@ -77,7 +102,31 @@ export interface FilePreview {
 // ===========================================================================
 
 export type Verdict = "match" | "not_match" | "unsure";
+
+/**
+ * What reviewers see for each stored verdict. The stored values are unchanged
+ * so the API, the database and the review workbook keep working: a pair that
+ * passes is `not_match`, one that fails is `match`. `unsure` can no longer be
+ * recorded from the UI but older outcomes may still carry it.
+ */
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  not_match: "Pass",
+  match: "Fail",
+  unsure: "Unsure",
+};
+
 export type Bucket = "strong" | "medium" | "low";
+
+/** What reviewers see. The stored value stays `strong` for the API, database and workbook. */
+export const BUCKET_LABEL: Record<Bucket, string> = { strong: "high", medium: "medium", low: "low" };
+
+/** The classified list splits into a Black list and a Blue list. A record with no label is Black. */
+export type ListType = "black" | "blue";
+
+export const LIST_TYPE_LABEL: Record<ListType, string> = {
+  black: "Match with Blacklisted student",
+  blue: "Match with Bluelisted student",
+};
 
 /** One recorded outcome. Never mutated: a change appends a new one. */
 export interface Decision {
@@ -112,13 +161,49 @@ export interface PairSummary {
    */
   queue_position: number;
   run_id: number;
+  /** The applicant this pair belongs to; pairs sharing it are that applicant's matches. */
+  applicant_key: string;
   bucket: Bucket;
   total: number;
   admission_name: string;
   blacklist_name: string;
+  /** Which classified list the matched record is on. */
+  list_type: ListType;
   /** The current outcome, or null when this pair is still outstanding. */
   verdict: Verdict | null;
+  /** Queue only: what the latest scoring did to this applicant. */
+  change?: ApplicantChange | null;
 }
+
+/**
+ * "new": the latest upload brought this applicant in for the first time.
+ * "updated": they were known, and the latest upload changed their details.
+ */
+export type ApplicantChange = "new" | "updated";
+
+/** What the classified file says about a listing. Null where it says nothing. */
+export interface ListingDetails {
+  spoc_reference: string | null;
+  created_by: string | null;
+  created_date: string | null;
+  last_modified_by: string | null;
+  last_modified_date: string | null;
+  reason: string | null;
+  comments: string | null;
+  campus: string | null;
+}
+
+/** In the order the classified file's columns are listed in. */
+export const LISTING_LABEL: Record<keyof ListingDetails, string> = {
+  spoc_reference: "SPOC reference",
+  created_by: "Created By",
+  created_date: "Created Date",
+  last_modified_by: "Last Modified By",
+  last_modified_date: "Last Modified Date",
+  reason: "Reason",
+  comments: "Comments",
+  campus: "Campus",
+};
 
 export interface PairDetail extends PairSummary {
   coverage: number;
@@ -130,10 +215,87 @@ export interface PairDetail extends PairSummary {
   admission_key: string | null;
   blacklist_row: number;
   blacklist_key: string | null;
+  /** The classified record's listing details. */
+  listing: ListingDetails;
   /** Current outcome. */
   decision: Decision | null;
   /** Superseded outcomes, newest first. Kept, never erased. */
   history: Decision[];
+  /** Earlier versions of this applicant, when their data has changed since. */
+  previous: PreviousVersion | null;
+}
+
+/** An outcome recorded against an earlier version of the applicant. */
+export interface PriorOutcome extends Decision {
+  run_id: number;
+  blacklist_name: string;
+  blacklist_key: string | null;
+  list_type: ListType;
+  bucket: Bucket;
+  total: number;
+}
+
+/**
+ * The same admission ID was scored before with different data. Context for
+ * the reviewer only: these outcomes judged data that has since changed, so
+ * none of them is carried over as this version's outcome.
+ */
+export interface PreviousVersion {
+  admission_key: string;
+  previous_run_id: number;
+  /** Fields that differ from the most recent earlier version. */
+  changes: { field: FieldCompare["field"]; before: string | null; after: string | null }[];
+  /** Outcomes against the same classified record as this pair. */
+  same_entry: PriorOutcome[];
+  /** Outcomes against classified records this version no longer matches. */
+  elsewhere: PriorOutcome[];
+}
+
+/** An applicant nothing on the classified list came close to: No Match - BL Check Passed. */
+export interface UnmatchedApplicant {
+  applicant_key: string;
+  run_id: number;
+  /** What the latest scoring did to this applicant. */
+  change?: ApplicantChange | null;
+  admission_name: string;
+  admission_row: number;
+  admission_key: string | null;
+  /** The applicant's values exactly as submitted; null where not provided. */
+  fields: Record<FieldCompare["field"], string | null>;
+  /** Earlier versions of this applicant, when their data has changed since. */
+  previous: PreviousVersion | null;
+}
+
+/** A fresh start for the team's shared review. See api/routes/cycles.py. */
+export interface ReviewCycle {
+  cycle_id: number;
+  started_at: string;
+  started_by: string;
+  reason: string;
+}
+
+/**
+ * The current review cycle, and what starting a new one would archive --
+ * the warning shown before anyone confirms.
+ */
+export interface CycleSummary {
+  /** Null before the first new cycle was ever started. */
+  cycle: ReviewCycle | null;
+  /** The runs a new cycle would archive. Sent back when starting one. */
+  run_ids: number[];
+  applicants: number;
+  /** Every match decided Pass or Fail. */
+  applicants_reviewed: number;
+  /** At least one match still without a Pass or Fail. */
+  applicants_open: number;
+  /** Nothing on the classified list came close. */
+  applicants_unmatched: number;
+  matches_decided: number;
+  matches_open: number;
+  /** Everyone who recorded an outcome in this cycle. */
+  reviewers: string[];
+  /** Queued or running scoring jobs; a new cycle waits for them. */
+  open_jobs: number;
 }
 
 export interface ReviewQueue {
@@ -150,5 +312,9 @@ export interface ReviewQueue {
    * so a queue worked front to back resumes exactly where it was left.
    */
   resume_position: number;
+  /** The run whose new and updated applicants are tagged. */
+  latest_run_id?: number | null;
   pairs: PairSummary[];
+  /** Applicants with no match. Not counted in `total`: there is nothing to review. */
+  unmatched: UnmatchedApplicant[];
 }

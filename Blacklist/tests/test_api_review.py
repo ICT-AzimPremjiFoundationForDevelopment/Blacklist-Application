@@ -7,10 +7,12 @@ from conftest import (
     ADMISSION_2,
     OWNER,
     admission_bytes,
+    applicants_bytes,
     audit_actions,
     login,
     logout,
     upload,
+    workbook_bytes,
 )
 from test_api_runs import ADM, RUNS, _activate_blacklist, _completed_run
 
@@ -30,15 +32,24 @@ def _decide(client, key: str, verdict: str, notes: str | None = None):
 
 
 def _second_run(client) -> int:
-    """Another member's run over the same admissions plus one more.
+    """Another member's run over the same people plus one more, under new
+    admission IDs -- so they are new applicants, scored again, and their
+    pairs repeat the first run's keys.
 
-    One more, because an identical file is de-duplicated on upload.
+    Under the same IDs they would be carried over instead, not scored again;
+    see the carry-over tests below. The file replaces the first one, so it
+    keeps the first run's applicants (unchanged, so carried over) as well.
     """
     from api import worker
 
     logout(client)
     login(client, ADMISSION_2)
-    file_id = upload(client, ADM, admission_bytes(5), "again.xlsx").json()["file_id"]
+    file_id = upload(
+        client,
+        ADM,
+        applicants_bytes([("U", i) for i in range(1, 5)] + [("R", i) for i in range(1, 6)]),
+        "again.xlsx",
+    ).json()["file_id"]
     job = client.post(RUNS, json={"admission_file_id": file_id}).json()
     worker.run_one()
     return client.get(f"/api/jobs/{job['job_id']}").json()["run_id"]
@@ -63,10 +74,12 @@ def test_the_queue_lists_flagged_pairs_in_review_order(client):
     assert order == sorted(order)
     first = pairs[0]
     assert set(first) == {
-        "pair_key", "queue_position", "run_id", "bucket", "total",
-        "admission_name", "blacklist_name", "verdict",
+        "pair_key", "queue_position", "run_id", "applicant_key", "bucket", "total",
+        "admission_name", "blacklist_name", "list_type", "verdict", "change",
     }
     assert first["admission_name"] and first["blacklist_name"]
+    # The fixture's classified list has no Black / Blue column.
+    assert first["list_type"] == "black"
     assert queue["resume_position"] == 1
 
 
@@ -125,7 +138,8 @@ def test_a_pair_shows_both_records_field_by_field(client):
     pair = response.json()
 
     for name in summary:
-        assert pair[name] == summary[name], name
+        if name != "change":  # a queue tag, not part of the pair
+            assert pair[name] == summary[name], name
     assert [f["field"] for f in pair["fields"]] == ["name", "father", "mother", "dob", "mobile"]
     # The fixture fills both sides of every field except mother, which neither
     # side has: compared fields carry a score, the rest do not.
@@ -139,6 +153,398 @@ def test_a_pair_shows_both_records_field_by_field(client):
     assert isinstance(pair["contradictions"], list) and isinstance(pair["flags"], list)
     assert pair["admission_row"] and pair["blacklist_row"]
     assert pair["decision"] is None and pair["history"] == []
+
+
+def test_a_pair_says_which_classified_list_it_matched(client):
+    from api import worker
+    from test_api_runs import BL
+
+    login(client, OWNER)
+    classified = workbook_bytes(
+        ["Sl No", "Name of Person", "Father's Name", "Date of Birth", "Mobile No", "List"],
+        [
+            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Blue"],
+            [2, "Person 2", "Father 2", "01/01/1990", "9447281302", "Black"],
+            # Blank reads as Black, the stricter list.
+            [3, "Person 3", "Father 3", "01/01/1990", "9447281303", None],
+        ],
+    )
+    file_id = upload(client, BL, classified, "classified.xlsx").json()["file_id"]
+    client.post(f"{BL}/{file_id}/activate")
+    logout(client)
+
+    login(client, ADMISSION)
+    admission = upload(client, ADM, admission_bytes(3), "new.xlsx").json()["file_id"]
+    client.post(RUNS, json={"admission_file_id": admission})
+    worker.run_one()
+
+    pairs = _queue(client)["pairs"]
+    same = {p["blacklist_name"]: p for p in pairs if p["admission_name"] == p["blacklist_name"]}
+    assert {name: p["list_type"] for name, p in same.items()} == {
+        "Person 1": "blue",
+        "Person 2": "black",
+        "Person 3": "black",
+    }
+    detail = client.get(f"{PAIRS}/{same['Person 1']['pair_key']}").json()
+    assert detail["list_type"] == "blue"
+
+
+def test_a_pair_shows_the_classified_listing_details(client):
+    import datetime as dt
+
+    from api import worker
+    from test_api_runs import BL
+
+    login(client, OWNER)
+    classified = workbook_bytes(
+        ["Sl No", "Name of Person", "Father's Name", "Date of Birth", "Mobile No", "List",
+         "SPOC reference", "Created By", "Created Date", "Last Modified By",
+         "Last Modified Date", "Reason", "Comments", "Campus"],
+        [
+            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Blue",
+             4417.0, "A. Owner", dt.datetime(2026, 3, 1), "B. Owner",
+             dt.datetime(2026, 4, 2, 15, 30), "Fee default", "Cleared in part", "Bengaluru"],
+            [2, "Person 2", "Father 2", "01/01/1990", "9447281302", "Black",
+             None, None, None, None, None, None, None, None],
+        ],
+    )
+    upload(client, BL, classified, "classified.xlsx")
+    logout(client)
+
+    login(client, ADMISSION)
+    admission = upload(client, ADM, admission_bytes(2), "new.xlsx").json()["file_id"]
+    client.post(RUNS, json={"admission_file_id": admission})
+    worker.run_one()
+
+    pairs = _queue(client)["pairs"]
+    same = {p["blacklist_name"]: p for p in pairs if p["admission_name"] == p["blacklist_name"]}
+    detail = client.get(f"{PAIRS}/{same['Person 1']['pair_key']}").json()
+    assert detail["list_type"] == "blue"
+    assert detail["listing"] == {
+        "spoc_reference": "4417",
+        "created_by": "A. Owner",
+        "created_date": "2026-03-01",
+        "last_modified_by": "B. Owner",
+        "last_modified_date": "2026-04-02 15:30",
+        "reason": "Fee default",
+        "comments": "Cleared in part",
+        "campus": "Bengaluru",
+    }
+    blank = client.get(f"{PAIRS}/{same['Person 2']['pair_key']}").json()
+    assert set(blank["listing"].values()) == {None}
+
+
+def _score(client, people, name="next.xlsx") -> int:
+    """Upload `people` -- (prefix, number) pairs -- as the applicant file,
+    replacing the current one, and score it. Returns the run id."""
+    return _score_bytes(client, applicants_bytes(people), name)
+
+
+def _score_bytes(client, content: bytes, name: str) -> int:
+    from api import worker
+
+    file_id = upload(client, ADM, content, name).json()["file_id"]
+    job = client.post(RUNS, json={"admission_file_id": file_id}).json()
+    worker.run_one()
+    return client.get(f"/api/jobs/{job['job_id']}").json()["run_id"]
+
+
+def _by_applicant(client) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for pair in _queue(client)["pairs"]:
+        out.setdefault(pair["applicant_key"], []).append(pair)
+    return out
+
+
+def test_a_replacement_file_keeps_reviews_scores_new_people_and_drops_the_rest(client):
+    first = _completed_run(client)  # U00001-U00004
+    # Each applicant's top match only: it is with their own classified
+    # record, so its key is theirs alone. Their other matches share keys
+    # with each other's (the pair_key order issue), which is not under test.
+    before = _by_applicant(client)
+    assert _decide(client, before["U00002"][0]["pair_key"], "not_match").status_code == 200
+    assert _decide(client, before["U00001"][0]["pair_key"], "match").status_code == 200
+    before = _by_applicant(client)
+
+    # U00001 left out, U00002-U00004 unchanged, U00005 new.
+    second = _score(client, [("U", i) for i in range(2, 6)])
+    after = _by_applicant(client)
+
+    assert "U00001" not in after
+    assert "U00005" in after and {p["run_id"] for p in after["U00005"]} == {second}
+    # Unchanged applicants are not scored again, and their reviews stand.
+    assert {p["run_id"] for p in after["U00002"]} == {first}
+    assert after["U00002"][0]["verdict"] == "not_match"
+    assert {p["run_id"] for p in after["U00003"]} == {first}
+    # A removed applicant's pair cannot be opened from the queue...
+    gone = before["U00001"][0]["pair_key"]
+    assert client.get(f"{PAIRS}/{gone}").status_code == 404
+    # ...nor is it in the results download.
+    # (A 404 means nobody is fully reviewed, which also leaves U00001 out.)
+    results = client.get("/api/review/results")
+    assert results.status_code == 404 or b"U00001" not in results.content
+
+    # Back in a later file, unchanged: their review comes back with them.
+    _score(client, [("U", i) for i in range(1, 6)], "again.xlsx")
+    back = _by_applicant(client)
+    assert back["U00001"][0]["verdict"] == "match"
+    assert {p["run_id"] for p in back["U00001"]} == {first}
+
+
+def test_the_latest_upload_tags_new_and_updated_applicants(client):
+    first = _completed_run(client)  # U00001-U00004
+    queue = _queue(client)
+    assert queue["latest_run_id"] == first
+    # The first upload: everyone is new.
+    assert {p["change"] for p in queue["pairs"]} == {"new"}
+
+    # U00002 corrected, U00005 and U00009 added (U00009 matches nobody).
+    rows = [
+        [f"U{i:05d}", f"Person {i}", f"Father {i}", "01/01/1990", f"94472813{i:02d}"]
+        for i in range(1, 6)
+    ]
+    rows[1][4] = "9447281399"
+    rows.append(["U00009", "Zzyzx Qwerty", "Nobody", "02/02/2002", "9000000009"])
+    second = _score_bytes(
+        client,
+        workbook_bytes(["user_id", "full_name", "father_name", "dob", "mobile"], rows),
+        "next.xlsx",
+    )
+    queue = _queue(client)
+    assert queue["latest_run_id"] == second
+    change = {p["applicant_key"]: p["change"] for p in queue["pairs"]}
+    assert change["U00001"] is None and change["U00003"] is None
+    assert change["U00002"] == "updated"
+    assert change["U00005"] == "new"
+    unmatched = {u["applicant_key"]: u["change"] for u in queue["unmatched"]}
+    assert unmatched["U00009"] == "new"
+
+
+def test_a_changed_applicant_in_a_replacement_file_is_reviewed_again(client):
+    _completed_run(client)
+    _decide(client, _by_applicant(client)["U00002"][0]["pair_key"], "not_match")
+
+    rows = [
+        [f"U{i:05d}", f"Person {i}", f"Father {i}", "01/01/1990", f"94472813{i:02d}"]
+        for i in range(1, 5)
+    ]
+    rows[1][4] = "9447281399"  # U00002's mobile corrected
+    second = _score_bytes(
+        client,
+        workbook_bytes(["user_id", "full_name", "father_name", "dob", "mobile"], rows),
+        "corrected.xlsx",
+    )
+
+    pairs = _by_applicant(client)["U00002"]
+    assert {p["run_id"] for p in pairs} == {second}
+    assert {p["verdict"] for p in pairs} == {None}
+    detail = client.get(f"{PAIRS}/{pairs[0]['pair_key']}").json()
+    assert detail["previous"]["changes"] == [
+        {"field": "mobile", "before": "9447281302", "after": "9447281399"}
+    ]
+
+
+def test_listing_columns_are_read_from_the_classified_file_only():
+    from namematch.excel import detect_columns
+
+    headers = ["ID", "Name", "SPOC Reference", "Created By", "Created Date",
+               "Last Modified By", "Last Modified Date", "Reason", "Comments", "Campus",
+               "Blacklist"]
+    mapping = detect_columns(headers, listing=True)
+    assert mapping["id"] == "ID" and mapping["name"] == "Name"
+    assert mapping["list_type"] == "Blacklist"
+    assert {key: mapping[key] for key in (
+        "spoc_reference", "created_by", "created_date", "last_modified_by",
+        "last_modified_date", "reason", "comments", "campus",
+    )} == dict(zip(
+        ("spoc_reference", "created_by", "created_date", "last_modified_by",
+         "last_modified_date", "reason", "comments", "campus"),
+        headers[2:10],
+    ))
+    # On an admission file they are ordinary extra columns.
+    assert not {"reason", "comments", "campus"} & set(detect_columns(headers))
+
+
+def test_every_match_for_an_applicant_is_listed_under_one_applicant_key(client):
+    from api import worker
+    from test_api_runs import BL
+
+    login(client, OWNER)
+    # Person 1 is on the classified list twice: once exactly, once with a
+    # different mobile -- about 20 points behind, which the old 10-point
+    # runner-up margin would have hidden.
+    classified = workbook_bytes(
+        ["Sl No", "Name of Person", "Father's Name", "Date of Birth", "Mobile No"],
+        [
+            [1, "Person 1", "Father 1", "01/01/1990", "9447281301"],
+            [2, "Person 1", "Father 1", "01/01/1990", "9812345678"],
+            [3, "Person 3", "Father 3", "01/01/1990", "9447281303"],
+        ],
+    )
+    file_id = upload(client, BL, classified, "classified.xlsx").json()["file_id"]
+    client.post(f"{BL}/{file_id}/activate")
+    logout(client)
+
+    login(client, ADMISSION)
+    admission = upload(client, ADM, admission_bytes(1), "new.xlsx").json()["file_id"]
+    client.post(RUNS, json={"admission_file_id": admission})
+    worker.run_one()
+
+    pairs = [p for p in _queue(client)["pairs"] if p["admission_name"] == "Person 1"]
+    assert len(pairs) >= 2
+    assert len({p["applicant_key"] for p in pairs}) == 1
+    assert max(p["total"] for p in pairs) - min(p["total"] for p in pairs) > 10
+
+
+def test_applicants_with_no_match_are_listed_as_unmatched(client):
+    from api import worker
+    from test_api_runs import BL
+
+    login(client, OWNER)
+    classified = workbook_bytes(
+        ["Sl No", "Name of Person", "Father's Name", "Date of Birth", "Mobile No"],
+        [[1, "Person 1", "Father 1", "01/01/1990", "9447281301"]],
+    )
+    file_id = upload(client, BL, classified, "classified.xlsx").json()["file_id"]
+    client.post(f"{BL}/{file_id}/activate")
+    logout(client)
+
+    login(client, ADMISSION)
+    admissions = workbook_bytes(
+        ["user_id", "full_name", "father_name", "dob", "mobile"],
+        [
+            ["U00001", "Person 1", "Father 1", "01/01/1990", "9447281301"],
+            ["U00002", "Zarina Thakur", "Iqbal Thakur", "17/08/2004", "8123004567"],
+        ],
+    )
+    admission = upload(client, ADM, admissions, "new.xlsx").json()["file_id"]
+    client.post(RUNS, json={"admission_file_id": admission})
+    worker.run_one()
+
+    queue = _queue(client)
+    matched = {p["applicant_key"] for p in queue["pairs"]}
+    unmatched = queue["unmatched"]
+    assert [u["admission_name"] for u in unmatched] == ["Zarina Thakur"]
+    assert unmatched[0]["applicant_key"] not in matched
+    assert unmatched[0]["admission_key"] == "U00002"
+    assert unmatched[0]["fields"]["father"] == "Iqbal Thakur"
+    # Nothing to review, so nothing counted.
+    assert queue["total"] == len(queue["pairs"])
+
+
+def test_results_list_reviewed_applicants_one_row_each(client):
+    import datetime as dt
+    import io
+
+    from openpyxl import load_workbook
+
+    _completed_run(client)
+    pairs = _queue(client)["pairs"]
+    unmatched = _queue(client)["unmatched"]
+
+    # Nothing decided yet: only the No Match applicants, or nothing at all.
+    early = client.get("/api/review/results")
+    if unmatched:
+        assert early.status_code == 200
+        rows = list(load_workbook(io.BytesIO(early.content))["Applicants"].iter_rows(min_row=2, values_only=True))
+        assert {row[4] for row in rows} == {"No Match- BL Check Passed"}
+    else:
+        assert early.status_code == 404
+
+    # Fail the first match, pass the rest; the first gets a note, then a newer one.
+    for index, pair in enumerate(pairs):
+        verdict = "match" if index == 0 else "not_match"
+        assert _decide(client, pair["pair_key"], verdict, "first look" if index == 0 else None).status_code == 200
+    assert _decide(client, pairs[0]["pair_key"], "match", "same DOB and mobile").status_code == 200
+
+    response = client.get("/api/review/results")
+    assert response.status_code == 200, response.text
+    book = load_workbook(io.BytesIO(response.content))
+    assert book.sheetnames == ["Applicants", "Matches"]
+
+    sheet = book["Applicants"]
+    header = [cell.value for cell in sheet[1]]
+    assert header[3:5] == ["Review Outcome", "Comments"]
+    applicants = list(sheet.iter_rows(min_row=2, values_only=True))
+    assert len(applicants) == len({p["applicant_key"] for p in pairs}) + len(_queue(client)["unmatched"])
+    by_name = {row[0]: row for row in applicants}
+    assert by_name[pairs[0]["admission_name"]][3:5] == ("Fail", "same DOB and mobile")
+    assert {row[3] for row in applicants} <= {"Pass", "Fail"}
+    # One row per applicant per match. pair_key ignores which side is which,
+    # so here -- where each applicant's data equals a classified record's --
+    # applicant 1 against record 2 shares a key with applicant 2 against
+    # record 1, and the queue lists that key once. Both are still matches of
+    # their own applicant, and both are listed.
+    matches = list(book["Matches"].iter_rows(min_row=2, values_only=True))
+    assert {(p["admission_name"], p["blacklist_name"]) for p in pairs} <= {
+        (row[0], row[3]) for row in matches
+    }
+    assert len(matches) == len({(row[1], row[3], row[4]) for row in matches})
+    assert ("review.results", "ok") in audit_actions(client)
+
+    # A date range keeps applicants finished in it, and drops No Match.
+    today = dt.date.today().isoformat()
+    ranged = client.get("/api/review/results", params={"from": today, "to": today})
+    assert ranged.status_code == 200, ranged.text
+    assert f"applicant_results_{today}_to_{today}.xlsx" in ranged.headers["content-disposition"]
+    rows = list(load_workbook(io.BytesIO(ranged.content))["Applicants"].iter_rows(min_row=2, values_only=True))
+    assert len(rows) == len({p["applicant_key"] for p in pairs})
+    assert {row[7] for row in rows} == {today}
+
+    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    assert client.get("/api/review/results", params={"from": tomorrow}).status_code == 404
+    assert ("review.results", "error") in audit_actions(client)
+    assert client.get("/api/review/results", params={"from": tomorrow, "to": today}).status_code == 422
+    assert client.get("/api/review/results", params={"from": "03/11/2026"}).status_code == 422
+
+
+def test_bulk_pass_leaves_blacklist_matches_when_the_flag_is_off(client, monkeypatch):
+    from api.config import settings as settings_fn
+
+    monkeypatch.setenv("NAMEMATCH_BULK_PASS_BLACKLIST", "0")
+    settings_fn.cache_clear()
+    _completed_run(client)
+    pairs = _queue(client)["pairs"]
+    low_black = [p for p in pairs if p["bucket"] == "low" and p["list_type"] == "black"]
+    keys = [p["pair_key"] for p in low_black]
+    if not keys:
+        return
+    body = client.post("/api/review/bulk-pass", json={"pair_keys": keys}).json()
+    assert body["passed"] == []
+    assert set(body["skipped"].values()) == {"blacklist"}
+    assert all(p["verdict"] is None for p in _queue(client)["pairs"] if p["pair_key"] in keys)
+
+
+def test_bulk_pass_passes_only_undecided_low_matches(client):
+    # The fixture's classified list is all Blacklist: covered by default.
+    _completed_run(client)
+    pairs = _queue(client)["pairs"]
+    low = [p for p in pairs if p["bucket"] == "low"]
+    others = [p for p in pairs if p["bucket"] != "low"]
+    # A Low match someone already failed must survive a bulk Pass.
+    failed = low[:1]
+    for pair in failed:
+        assert _decide(client, pair["pair_key"], "match").status_code == 200
+
+    keys = [p["pair_key"] for p in pairs] + ["0" * 40]
+    response = client.post("/api/review/bulk-pass", json={"pair_keys": keys})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert sorted(body["passed"]) == sorted(p["pair_key"] for p in low[1:])
+    assert body["skipped"]["0" * 40] == "not_found"
+    for pair in others:
+        assert body["skipped"][pair["pair_key"]] == "not_low"
+    for pair in failed:
+        assert body["skipped"][pair["pair_key"]] == "decided"
+
+    verdicts = {p["pair_key"]: p["verdict"] for p in _queue(client)["pairs"]}
+    assert all(verdicts[p["pair_key"]] == "not_match" for p in low[1:])
+    assert all(verdicts[p["pair_key"]] == "match" for p in failed)
+    assert all(verdicts[p["pair_key"]] is None for p in others)
+    assert ("review.bulk_pass", "ok") in audit_actions(client)
+
+    assert client.post("/api/review/bulk-pass", json={"pair_keys": []}).status_code == 422
+    assert ("review.bulk_pass", "error") in audit_actions(client)
 
 
 def test_an_unknown_pair_is_a_404_and_audited(client):
@@ -335,7 +741,8 @@ def test_an_empty_queue_before_any_run(client):
     _activate_blacklist(client)
     login(client, ADMISSION)
     assert _queue(client) == {
-        "run_id": None, "total": 0, "decided": 0, "resume_position": 1, "pairs": [],
+        "run_id": None, "latest_run_id": None, "total": 0, "decided": 0,
+        "resume_position": 1, "pairs": [], "unmatched": [],
     }
 
 

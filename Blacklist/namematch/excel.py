@@ -17,11 +17,23 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-CANONICAL = ("id", "name", "father", "mother", "dob", "mobile", "gender")
+# list_type sits before name so a header like "Blacklist name" is never read as
+# the person's name: its patterns are tight enough that it only takes a
+# column that is plainly the Black / Blue classification.
+CANONICAL = ("id", "list_type", "name", "father", "mother", "dob", "mobile", "gender")
 
 # Header patterns, checked in order. First match wins per canonical field.
 _PATTERNS: dict[str, tuple[str, ...]] = {
+    # Not "category": on admission sheets that is the reservation category.
+    "list_type": (
+        r"^(list|list.?type|classified.?list|classification)$",
+        r"^(black|blue).*list$",  # Blacklist / Bluelist, Black or Blue list
+    ),
     "id": (
+        # Checked first: on an admission file this is the applicant's identity
+        # across runs, so it must win over any other column ending in "id"
+        # (an Aadhaar ID, say) that happens to sit further left.
+        r"^(admission|application|applicant|adm|app)[\s_.-]*(id|no\.?|number|num)$",
         r"^(id|s\.?\s?no\.?|sl\.?\s?no\.?|sr\.?\s?no\.?|serial(\s?no\.?)?|"
         r"ref(erence)?(\s?no\.?)?|code)$",
         r"^\w*[_\s-]?id$",  # user_id, record id, emp-id
@@ -55,12 +67,39 @@ _PATTERNS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Classified-file columns describing the listing rather than the person.
+# Matched before the person's fields, so "SPOC ID" is never taken for the
+# record's ID, and only when reading a classified file: on an admission file a
+# "Comments" column is just an extra column.
+_LISTING_PATTERNS: dict[str, tuple[str, ...]] = {
+    "spoc_reference": (r"^spoc([\s_.-]*(ref(erence)?|id|no\.?|number|name))*$",),
+    "created_by": (r"^(created|added|listed|entered)[\s_.-]*by$",),
+    "created_date": (
+        r"^(created|added|listed|entered)[\s_.-]*(date|on|at|date[\s_.-]*time)$",
+        r"^(date[\s_.-]*(created|added|listed)|creation[\s_.-]*date)$",
+    ),
+    "last_modified_by": (r"^(last[\s_.-]*)?(modified|updated|edited|changed)[\s_.-]*by$",),
+    "last_modified_date": (
+        r"^(last[\s_.-]*)?(modified|updated|edited|changed)[\s_.-]*(date|on|at|date[\s_.-]*time)$",
+        r"^(date[\s_.-]*(modified|updated)|last[\s_.-]*(modified|updated))$",
+    ),
+    "reason": (r"^reasons?([\s_.-]*for[\s_.-]*\w+)?$",),
+    "comments": (r"^(comments?|remarks?)$",),
+    "campus": (r"^campus([\s_.-]*name)?$",),
+}
+
+
 def _clean_header(value) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
-def detect_columns(columns: list[str], overrides: dict[str, str] | None = None) -> dict[str, str]:
-    """Map canonical field -> actual column name."""
+def detect_columns(
+    columns: list[str],
+    overrides: dict[str, str] | None = None,
+    listing: bool = False,
+) -> dict[str, str]:
+    """Map canonical field -> actual column name. With `listing`, the
+    classified file's listing details too (see _LISTING_PATTERNS)."""
     overrides = {k: v for k, v in (overrides or {}).items() if v}
     mapping: dict[str, str] = {}
     cleaned = {col: _clean_header(col) for col in columns}
@@ -72,10 +111,11 @@ def detect_columns(columns: list[str], overrides: dict[str, str] | None = None) 
         mapping[field] = col
         taken.add(col)
 
-    for field in CANONICAL:
+    patterns = {**(_LISTING_PATTERNS if listing else {}), **_PATTERNS}
+    for field in patterns:
         if field in mapping:
             continue
-        for pattern in _PATTERNS[field]:
+        for pattern in patterns[field]:
             hit = next(
                 (
                     col
@@ -100,15 +140,17 @@ def read_sheet(
     path: str | Path,
     sheet: str | int = 0,
     overrides: dict[str, str] | None = None,
+    listing: bool = False,
 ) -> tuple[list[dict], dict[str, str]]:
     """Return (rows with canonical keys plus any extra columns, column mapping).
+    `listing` is for a classified file: see detect_columns.
 
     `dtype=object` keeps DOB cells as real datetimes where Excel stored them as
     dates, and as strings otherwise -- both of which normalise_dob handles.
     """
     frame = pd.read_excel(path, sheet_name=sheet, dtype=object)
     frame = frame.dropna(how="all")
-    mapping = detect_columns(list(frame.columns), overrides)
+    mapping = detect_columns(list(frame.columns), overrides, listing=listing)
     inverse = {col: field for field, col in mapping.items()}
 
     rows: list[dict] = []
@@ -138,6 +180,7 @@ FONT = "Arial"
 REVIEW_COLUMNS = [
     ("pair_key", 14),
     ("bucket", 10),
+    ("list_type", 10),
     ("total", 8),
     ("coverage", 10),
     ("new_name", 24),
@@ -203,6 +246,7 @@ LEGEND = [
     ("Column", "Meaning"),
     ("pair_key", "Stable identity for the pair. Do not edit -- decisions are keyed on it."),
     ("bucket", "strong >= 85, medium 60-84, low 45-59. Calibrate these to your data."),
+    ("list_type", "Which classified list the matched record is on: black or blue."),
     ("total", "Weighted score out of 100, after the coverage confidence factor."),
     ("coverage", "Share of the evidence we could actually compare. 1.00 means all five"),
     ("", "fields were present on both sides; 0.52 means only name and DOB were."),

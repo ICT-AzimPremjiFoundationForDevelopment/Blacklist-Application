@@ -160,8 +160,42 @@ class RunFiles(Base):
     )
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # The review cycle the run belongs to; null for runs from before the
+    # first cycle was started. Only the current cycle's runs are visible.
+    cycle_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("review_cycles.cycle_id")
+    )
 
-    __table_args__ = (Index("ix_run_files_created_by", "created_by"),)
+    __table_args__ = (
+        Index("ix_run_files_created_by", "created_by"),
+        Index("ix_run_files_cycle", "cycle_id"),
+    )
+
+
+class ReviewCycle(Base):
+    """A fresh start for the Admission Team's shared review.
+
+    Starting one archives everything before it: the earlier runs leave the
+    queue, the results and the run list; applicants are scored afresh rather
+    than carried over; and no earlier outcome pre-fills a pair. Nothing is
+    deleted except the engine's one-row-per-pair `decisions` cache -- every
+    outcome stays in decision_history, and an archived cycle's final outcome
+    for a pair is its latest history row at or below `history_floor`.
+
+    The current cycle is the newest row. Before the first, runs have a null
+    cycle_id and that null "cycle" is current.
+    """
+
+    __tablename__ = "review_cycles"
+
+    cycle_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    started_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    # decision_history ids at or below this belong to earlier cycles. Outcome
+    # history shown or exported in this cycle starts above it.
+    history_floor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class Job(Base):

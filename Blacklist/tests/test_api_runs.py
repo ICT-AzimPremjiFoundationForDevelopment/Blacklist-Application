@@ -54,10 +54,7 @@ def test_a_run_is_accepted_and_queued(client):
 
 
 def test_a_run_needs_an_active_blacklist(client):
-    login(client, OWNER)
-    # Uploaded but deliberately never activated.
-    upload(client, BL, blacklist_bytes(), "list.xlsx")
-    logout(client)
+    # An upload is active at once, so "none active" means none uploaded.
 
     _, response = _submit(client)
     assert response.status_code == 409
@@ -71,12 +68,10 @@ def test_the_submitter_does_not_choose_the_blacklist(client):
     assert response.json()["blacklist_file_id"] == active
 
 
-def test_activating_a_newer_version_is_what_changes_which_list_is_used(client):
+def test_uploading_a_new_classified_file_is_what_changes_which_list_is_used(client):
     login(client, OWNER)
-    first = upload(client, BL, blacklist_bytes(3), "v1.xlsx").json()["file_id"]
+    upload(client, BL, blacklist_bytes(3), "v1.xlsx")
     second = upload(client, BL, blacklist_bytes(4), "v2.xlsx").json()["file_id"]
-    client.post(f"{BL}/{first}/activate")
-    client.post(f"{BL}/{second}/activate")
     logout(client)
 
     _, response = _submit(client)
@@ -89,15 +84,33 @@ def test_the_blacklist_owner_cannot_start_a_run(client):
     assert client.post(RUNS, json={"admission_file_id": 1}).status_code == 403
 
 
-def test_a_run_cannot_be_started_on_someone_elses_file(client):
+def test_the_applicant_file_is_the_whole_teams(client):
     _activate_blacklist(client)
     login(client, ADMISSION)
-    mine = upload(client, ADM, admission_bytes(2), "mine.xlsx").json()["file_id"]
+    first = upload(client, ADM, admission_bytes(2), "first.xlsx").json()["file_id"]
     logout(client)
 
+    # A colleague sees it, and their upload replaces it for everyone.
     login(client, ADMISSION_2)
-    response = client.post(RUNS, json={"admission_file_id": mine})
-    assert response.status_code == 404
+    assert [f["file_id"] for f in client.get(ADM).json()] == [first]
+    second = upload(client, ADM, admission_bytes(3), "second.xlsx").json()["file_id"]
+    assert [f["file_id"] for f in client.get(ADM).json()] == [second]
+    assert client.post(RUNS, json={"admission_file_id": first}).status_code == 404
+    logout(client)
+
+    login(client, ADMISSION)
+    assert [f["file_id"] for f in client.get(ADM).json()] == [second]
+    assert client.post(RUNS, json={"admission_file_id": second}).status_code == 202
+
+
+def test_the_applicant_file_cannot_be_replaced_while_a_run_is_scoring(client):
+    _activate_blacklist(client)
+    file_id, response = _submit(client, rows=2)
+    assert response.status_code == 202
+    refused = upload(client, ADM, admission_bytes(3), "next.xlsx")
+    assert refused.status_code == 409
+    assert f"job {response.json()['job_id']}" in refused.text
+    assert [f["file_id"] for f in client.get(ADM).json()] == [file_id]
 
 
 def test_a_double_submit_is_refused_rather_than_scored_twice(client):
@@ -273,9 +286,9 @@ def test_the_admission_team_shares_every_completed_run(client):
     login(client, ADMISSION_2)
     assert [r["run_id"] for r in client.get(RUNS).json()] == [mine[0]["run_id"]]
     assert client.get(f"{RUNS}/{mine[0]['run_id']}").status_code == 200
-    # The job -- and the admission file behind it -- stay the submitter's.
-    assert client.get(f"/api/jobs/{job_id}").status_code == 404
-    assert client.get("/api/jobs").json() == []
+    # So are the jobs: a colleague's job is what holds up the next upload.
+    assert client.get(f"/api/jobs/{job_id}").status_code == 200
+    assert [j["job_id"] for j in client.get("/api/jobs").json()] == [job_id]
 
 
 def test_the_blacklist_owner_sees_every_run(client):
@@ -345,10 +358,10 @@ def _decide(client, run_id: int, verdicts: dict[str, str]) -> None:
     read the same tables whichever way an outcome arrived.
     """
     from api.config import settings
-    from api.engine_db import sqlite_file
+    from api.engine_db import engine_target
     from namematch import db as engine
 
-    conn = engine.connect(sqlite_file(settings().db_url))
+    conn = engine.connect(engine_target(settings().db_url))
     try:
         keys = [
             r["pair_key"]
@@ -515,3 +528,31 @@ def test_the_run_and_the_export_are_audited(client):
 def test_a_missing_active_blacklist_is_audited_as_an_error(client):
     _submit(client)
     assert ("run.start", "error") in audit_actions(client)
+
+
+# ---------------------------------------------------------------------------
+# Deleting files that runs use
+# ---------------------------------------------------------------------------
+
+
+def test_a_file_still_being_scored_cannot_be_deleted(client):
+    _activate_blacklist(client)
+    file_id, _ = _submit(client)
+
+    response = client.delete(f"{ADM}/{file_id}")
+    assert response.status_code == 409
+    assert "still scoring" in response.text
+    assert ("admission.delete", "error") in audit_actions(client)
+
+
+def test_a_file_whose_run_has_finished_can_be_deleted(client):
+    from api import worker
+
+    _activate_blacklist(client)
+    file_id, response = _submit(client)
+    worker.run_one()
+    run_id = client.get(f"/api/jobs/{response.json()['job_id']}").json()["run_id"]
+
+    assert client.delete(f"{ADM}/{file_id}").status_code == 204
+    # The run it fed is untouched.
+    assert client.get(f"{RUNS}/{run_id}").status_code == 200

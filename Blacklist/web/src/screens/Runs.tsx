@@ -12,8 +12,8 @@ export default function Runs() {
     <>
       <h1>Runs</h1>
       <p className="lede">
-        Every completed scoring run. Pairs from later runs are appended to the
-        review queue rather than mixed into earlier ones, so the order a
+        Every completed scoring run. Pairs from later runs are appended to
+        Review Matches rather than mixed into earlier ones, so the order a
         reviewer sees never shifts under them.
       </p>
       <p className="lede" style={{ marginTop: -10 }}>
@@ -67,6 +67,11 @@ export default function Runs() {
                   <td className="dim">{formatWhen(run.created_at)}</td>
                   <td className="mono dim">
                     {run.new_count} new
+                    {run.scored_count !== null && run.scored_count !== run.new_count && (
+                      <span title="The rest were unchanged since an earlier run">
+                        {" "}({run.scored_count} scored)
+                      </span>
+                    )}
                     <br />
                     {run.list_count} list
                   </td>

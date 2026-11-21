@@ -1,12 +1,13 @@
 import { useSelectRole, useSession, useSignOut } from "../api/hooks";
+import { ROLE_LABEL } from "../api/types";
 import type { Role } from "../api/types";
 import { ErrorNotice } from "./Layout";
 
 const WHAT_EACH_ROLE_DOES: Record<Role, string> = {
   "Blacklist Owner":
-    "Upload, view and download blacklist versions, and set which version runs score against.",
+    "Upload, view and download classified list versions, and set which version runs score against.",
   "Admission Team":
-    "Upload admission batches, start scoring runs, and review flagged pairs.",
+    "Upload applicant lists, start scoring runs, and review flagged pairs.",
 };
 
 /**
@@ -57,7 +58,7 @@ export default function RoleChooser() {
                   onClick={() => select.mutate(role)}
                   disabled={select.isPending}
                 >
-                  <strong>{role}</strong>
+                  <strong>{ROLE_LABEL[role]}</strong>
                   <br />
                   <span className="dim" style={{ fontSize: 12.5 }}>
                     {WHAT_EACH_ROLE_DOES[role]}

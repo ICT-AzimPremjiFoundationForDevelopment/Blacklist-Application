@@ -35,8 +35,12 @@ class Settings(BaseSettings):
     entra_group_admission_team: str = ""
 
     # --- storage ----------------------------------------------------------
-    storage_backend: Literal["local", "blob"] = "local"
+    storage_backend: Literal["local", "gcs", "blob"] = "local"
     storage_local_dir: Path = Path("var/uploads")
+    # Google Cloud Storage (Cloud Run). Credentials are the runtime service
+    # account's, via Application Default Credentials -- never a key file.
+    storage_gcs_bucket: str = ""
+    storage_gcs_prefix: str = ""
     storage_blob_account_url: str = ""
     storage_blob_container: str = "namematch"
 
@@ -59,9 +63,31 @@ class Settings(BaseSettings):
     max_upload_mb: int = 50
     allowed_upload_suffixes: tuple[str, ...] = (".xlsx", ".xlsm")
 
+    # --- review -----------------------------------------------------------
+    # Bulk Pass always covers low-score Bluelist matches, and low-score
+    # Blacklist matches too unless this is turned off
+    # (NAMEMATCH_BULK_PASS_BLACKLIST=0); the web app's
+    # VITE_FEATURE_BULK_PASS_BLACKLIST should match it.
+    bulk_pass_blacklist: bool = True
+
     # --- app --------------------------------------------------------------
     debug: bool = False
     cors_origins: tuple[str, ...] = ("http://localhost:5173",)
+
+    # --- web app ----------------------------------------------------------
+    # The built React app (`npm run build` -> web/dist). When index.html is
+    # there, the API serves it too, so the browser sees one origin and the
+    # session cookie needs no cross-site handling. Blank or missing: API only,
+    # as in local development, where Vite serves the app and proxies /api.
+    # A relative path is anchored to the project directory.
+    web_dist_dir: Path = Path("web/dist")
+
+    @property
+    def web_dist_path(self) -> Path | None:
+        path = self.web_dist_dir
+        if not path.is_absolute():
+            path = Path(__file__).resolve().parent.parent / path
+        return path if (path / "index.html").is_file() else None
 
     @property
     def db_url(self) -> str:
@@ -98,6 +124,8 @@ class Settings(BaseSettings):
             self.entra_tenant_id and self.entra_client_id and self.entra_client_secret
         ):
             problems.append("entra provider selected but tenant/client/secret incomplete")
+        if self.storage_backend == "gcs" and not self.storage_gcs_bucket:
+            problems.append("gcs storage selected but NAMEMATCH_STORAGE_GCS_BUCKET is blank")
         return problems
 
 

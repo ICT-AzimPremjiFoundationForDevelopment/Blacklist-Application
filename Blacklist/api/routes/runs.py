@@ -70,10 +70,7 @@ async def start_run(
         admission is None
         or admission.kind != FileKind.ADMISSION.value
         or admission.deleted_at is not None
-        or admission.uploaded_by != principal.subject
     ):
-        # 404 for someone else's file too, matching the file routes: a team
-        # member learns nothing about which ids a colleague holds.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such file")
 
     blacklist = db.scalars(
@@ -96,7 +93,7 @@ async def start_run(
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "no blacklist version is active. A Blacklist Owner has to upload "
-            "one and mark it active before admissions can be scored.",
+            "the classified file before applicant lists can be scored.",
         )
 
     existing = db.scalars(
@@ -141,22 +138,16 @@ async def start_run(
 
 @router.get("/jobs")
 async def list_jobs(db: Db, principal: AnyRole):
-    from ..auth import Role
-
+    # The whole team's: there is one applicant file, and a colleague's job
+    # is what holds up the next upload.
     statement = select(Job).order_by(Job.job_id.desc()).limit(50)
-    if not principal.has(Role.BLACKLIST_OWNER):
-        statement = statement.where(Job.created_by == principal.subject)
     return [_job_json(job) for job in db.scalars(statement)]
 
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: int, db: Db, principal: AnyRole):
-    from ..auth import Role
-
     job = db.get(Job, job_id)
-    if job is None or (
-        job.created_by != principal.subject and not principal.has(Role.BLACKLIST_OWNER)
-    ):
+    if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such job")
     return _job_json(job)
 
@@ -176,6 +167,10 @@ def _run_json(db, link: RunFiles) -> dict:
         "created_at": row.get("created_at"),
         "list_count": row.get("list_count"),
         "new_count": row.get("new_count"),
+        # Of new_count, the applicants scored in this run; the rest were
+        # unchanged since an earlier run, whose results still stand. Null for
+        # runs from before carry-over, which scored everyone.
+        "scored_count": row.get("scored_count"),
         "pair_count": row.get("pair_count"),
         "buckets": counts,
         "decided": engine_db.decided_count(db, link.run_id),
@@ -186,8 +181,7 @@ def _run_json(db, link: RunFiles) -> dict:
 
 @router.get("/runs")
 async def list_runs(db: Db, principal: AnyRole):
-    statement = select(RunFiles).order_by(RunFiles.run_id.desc()).limit(50)
-    return [_run_json(db, link) for link in db.scalars(statement)]
+    return [_run_json(db, link) for link in engine_db.visible_runs(db, limit=50)]
 
 
 @router.get("/runs/{run_id}")
@@ -254,7 +248,7 @@ async def export_run(
     exist because this endpoint was being read as the finished output.
     """
     link = _visible_run(db, run_id, principal)
-    db_file = engine_db.sqlite_file(cfg.db_url)
+    engine_db_url = engine_db.engine_target(cfg.db_url)
     return _workbook_response(
         db,
         request,
@@ -263,7 +257,7 @@ async def export_run(
         f"review_run{run_id}.xlsx",
         "run.export",
         lambda out: pipeline.export_review(
-            db_file, out, run_id, include_decided=include_decided
+            engine_db_url, out, run_id, include_decided=include_decided
         ),
     )
 
@@ -274,7 +268,7 @@ async def export_reviewed(
 ):
     """Every flagged pair that has an outcome, with reviewer and timestamp."""
     link = _visible_run(db, run_id, principal)
-    db_file = engine_db.sqlite_file(cfg.db_url)
+    engine_db_url = engine_db.engine_target(cfg.db_url)
     return _workbook_response(
         db,
         request,
@@ -282,7 +276,9 @@ async def export_reviewed(
         link.run_id,
         f"reviewed_run{run_id}.xlsx",
         "run.export_reviewed",
-        lambda out: pipeline.export_outcomes(db_file, out, run_id),
+        lambda out: pipeline.export_outcomes(
+            engine_db_url, out, run_id, since=engine_db.history_floor(db)
+        ),
     )
 
 
@@ -292,7 +288,7 @@ async def export_confirmed(
 ):
     """Only the pairs a reviewer confirmed as the same person."""
     link = _visible_run(db, run_id, principal)
-    db_file = engine_db.sqlite_file(cfg.db_url)
+    engine_db_url = engine_db.engine_target(cfg.db_url)
     return _workbook_response(
         db,
         request,
@@ -301,7 +297,8 @@ async def export_confirmed(
         f"confirmed_run{run_id}.xlsx",
         "run.export_confirmed",
         lambda out: pipeline.export_outcomes(
-            db_file, out, run_id, confirmed_only=True
+            engine_db_url, out, run_id, confirmed_only=True,
+            since=engine_db.history_floor(db),
         ),
     )
 
@@ -312,7 +309,8 @@ async def export_confirmed(
 
 def _outcomes_across(db, request, cfg, principal, kind: str, confirmed_only: bool):
     run_ids = engine_db.visible_run_ids(db)
-    db_file = engine_db.sqlite_file(cfg.db_url)
+    since = engine_db.history_floor(db)
+    engine_db_url = engine_db.engine_target(cfg.db_url)
     return _workbook_response(
         db,
         request,
@@ -321,7 +319,7 @@ def _outcomes_across(db, request, cfg, principal, kind: str, confirmed_only: boo
         f"{kind}_all_runs.xlsx",
         f"run.export_{kind}",
         lambda out: pipeline.export_outcomes_across(
-            db_file, out, run_ids, confirmed_only=confirmed_only
+            engine_db_url, out, run_ids, confirmed_only=confirmed_only, since=since
         ),
         run_ids=run_ids,
     )

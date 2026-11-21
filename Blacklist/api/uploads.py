@@ -66,6 +66,27 @@ def _inspect_workbook(path: Path) -> Inspected:
         workbook.close()
 
 
+def _check_admission_ids(path: Path) -> None:
+    """Refuse an admission file the worker would refuse, while its uploader
+    is still here to hear why: no admission ID column, a blank ID, or one ID
+    on two rows. The worker checks again, as the CLI does; this is courtesy."""
+    from namematch import excel, pipeline
+    from namematch.normalise import build_record
+
+    try:
+        rows, mapping = excel.read_sheet(path)
+    except ValueError as error:
+        raise HTTPException(HTTP_422_UNPROCESSABLE, str(error)) from error
+    records = [
+        build_record("new", row["_source_row"], {"id": row.get("id"), "name": row.get("name")})
+        for row in rows
+    ]
+    try:
+        pipeline.check_admission_ids(records, mapping)
+    except ValueError as error:
+        raise HTTPException(HTTP_422_UNPROCESSABLE, str(error)) from error
+
+
 def save_upload(
     db: DbSession,
     storage: Storage,
@@ -111,6 +132,8 @@ def save_upload(
             )
 
         inspected = _inspect_workbook(staged)
+        if kind is FileKind.ADMISSION:
+            _check_admission_ids(staged)
 
         with staged.open("rb") as handle:
             stored = storage.put(kind.value, handle)
@@ -120,6 +143,19 @@ def save_upload(
         # Content-addressed keys mean a re-upload of identical bytes is the
         # same object. Returning the existing row keeps storage and the audit
         # trail honest instead of creating a second id for one file.
+        return existing
+    if existing is not None:
+        # The same bytes were uploaded once and then deleted. stored_key is
+        # unique, so a second row cannot be made; the deleted one is brought
+        # back as this upload, attributed to whoever uploaded it this time.
+        # Runs that used it before still name the same file_id.
+        existing.original_name = Path(upload.filename or "upload").name
+        existing.uploaded_by = principal.subject
+        existing.uploaded_by_email = principal.email
+        existing.uploaded_at = utcnow()
+        existing.is_active = False
+        existing.deleted_at = None
+        db.flush()
         return existing
 
     row = UploadedFile(

@@ -47,6 +47,8 @@ def test_every_file_endpoint_refuses_an_anonymous_caller(client):
         ("get", f"{ADM}/1/download"),
         ("get", f"{BL}/1/preview"),
         ("post", f"{BL}/1/activate"),
+        ("delete", f"{BL}/1"),
+        ("delete", f"{ADM}/1"),
     ]:
         response = getattr(client, method)(path)
         assert response.status_code == 401, f"{method.upper()} {path} -> {response.status_code}"
@@ -105,7 +107,8 @@ def test_owner_can_upload_and_list_blacklist(client):
     body = created.json()
     assert body["kind"] == "blacklist"
     assert body["row_count"] == 5
-    assert body["is_active"] is False
+    # The only classified file, so it is the active one without being asked.
+    assert body["is_active"] is True
     assert len(body["sha256"]) == 64
 
     listed = client.get(BL).json()
@@ -137,16 +140,63 @@ def test_owner_cannot_touch_admission_files(client):
     assert client.get(f"{ADM}/{file_id}/preview").status_code == 403
 
 
-def test_activate_moves_the_active_flag_to_exactly_one_file(client):
+def test_an_upload_replaces_the_classified_file_and_is_active_at_once(client):
     login(client, OWNER)
     first = upload(client, BL, blacklist_bytes(3), "v1.xlsx").json()["file_id"]
+    second = upload(client, BL, blacklist_bytes(4), "v2.xlsx").json()
+
+    assert second["is_active"] is True
+    listed = client.get(BL).json()
+    assert [(row["file_id"], row["is_active"]) for row in listed] == [
+        (second["file_id"], True)
+    ]
+    # The replaced file is gone from every lookup, as after a delete.
+    assert client.get(f"{BL}/{first}/download").status_code == 404
+    assert ("blacklist.upload", "ok") in audit_actions(client)
+
+
+def test_the_classified_file_cannot_be_replaced_while_a_run_is_scoring(client):
+    login(client, OWNER)
+    current = upload(client, BL, blacklist_bytes(3), "v1.xlsx").json()["file_id"]
+    logout(client)
+    login(client, ADMISSION)
+    admission = upload(client, ADM, admission_bytes(), "new.xlsx").json()["file_id"]
+    assert client.post("/api/runs", json={"admission_file_id": admission}).status_code == 202
+    logout(client)
+
+    login(client, OWNER)
+    response = upload(client, BL, blacklist_bytes(4), "v2.xlsx")
+    assert response.status_code == 409
+    assert "still scoring" in response.text
+    assert [row["file_id"] for row in client.get(BL).json()] == [current]
+
+
+def test_the_admission_team_is_told_which_version_is_active_and_nothing_more(client):
+    login(client, ADMISSION)
+    assert client.get("/api/blacklist-status").json() == {"active": None}
+    logout(client)
+
+    login(client, OWNER)
+    first = upload(client, BL, blacklist_bytes(3), "v1.xlsx").json()["file_id"]
+    logout(client)
+
+    login(client, ADMISSION)
+    status = client.get("/api/blacklist-status")
+    assert status.status_code == 200
+    active = status.json()["active"]
+    assert active["version"] == first
+    assert active["row_count"] == 3
+    assert set(active) == {"version", "activated_at", "row_count"}
+    logout(client)
+
+    # A new upload replaces it, and that is the change they are told about.
+    login(client, OWNER)
     second = upload(client, BL, blacklist_bytes(4), "v2.xlsx").json()["file_id"]
-
-    client.post(f"{BL}/{first}/activate")
-    client.post(f"{BL}/{second}/activate")
-
-    active = [row["file_id"] for row in client.get(BL).json() if row["is_active"]]
-    assert active == [second]
+    logout(client)
+    login(client, ADMISSION)
+    changed = client.get("/api/blacklist-status").json()["active"]
+    assert changed["version"] == second
+    assert changed["activated_at"] >= active["activated_at"]
 
 
 def test_download_returns_the_bytes_that_were_uploaded(client):
@@ -219,6 +269,73 @@ def test_a_team_member_sees_only_their_own_admission_files(client):
     # 404 rather than 403, so one member cannot probe which ids another holds.
     assert client.get(f"{ADM}/{mine}/download").status_code == 404
     assert client.get(f"{ADM}/{mine}/preview").status_code == 404
+    assert client.delete(f"{ADM}/{mine}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Deleting an upload made by mistake
+# ---------------------------------------------------------------------------
+
+
+def test_a_deleted_admission_file_drops_out_of_the_list(client):
+    login(client, ADMISSION)
+    wrong = upload(client, ADM, admission_bytes(3), "wrong.xlsx").json()["file_id"]
+
+    assert client.delete(f"{ADM}/{wrong}").status_code == 204
+    assert client.get(ADM).json() == []
+    assert client.get(f"{ADM}/{wrong}/preview").status_code == 404
+    # Gone is gone: a second delete finds nothing.
+    assert client.delete(f"{ADM}/{wrong}").status_code == 404
+
+
+def test_deleting_the_active_blacklist_leaves_none_active(client):
+    login(client, OWNER)
+    file_id = upload(client, BL, blacklist_bytes(), "list.xlsx").json()["file_id"]
+    client.post(f"{BL}/{file_id}/activate")
+
+    assert client.delete(f"{BL}/{file_id}").status_code == 204
+    assert client.get(BL).json() == []
+    logout(client)
+
+    # Runs are refused, saying why, until another version is made active.
+    login(client, ADMISSION)
+    admission = upload(client, ADM, admission_bytes(), "new.xlsx").json()["file_id"]
+    response = client.post("/api/runs", json={"admission_file_id": admission})
+    assert response.status_code == 409
+    assert "no blacklist version is active" in response.text
+
+
+def test_neither_role_can_delete_the_others_files(client):
+    login(client, OWNER)
+    bl = upload(client, BL, blacklist_bytes(), "list.xlsx").json()["file_id"]
+    logout(client)
+    login(client, ADMISSION)
+    adm = upload(client, ADM, admission_bytes(), "new.xlsx").json()["file_id"]
+
+    assert client.delete(f"{BL}/{bl}").status_code == 403
+    logout(client)
+    login(client, OWNER)
+    assert client.delete(f"{ADM}/{adm}").status_code == 403
+
+
+def test_the_same_file_can_be_uploaded_again_after_it_was_deleted(client):
+    """stored_key is unique, so the deleted row is brought back, not duplicated."""
+    login(client, ADMISSION)
+    payload = admission_bytes(3)
+    first = upload(client, ADM, payload, "a.xlsx").json()["file_id"]
+    client.delete(f"{ADM}/{first}")
+
+    again = upload(client, ADM, payload, "b.xlsx")
+    assert again.status_code == 201, again.text
+    listed = client.get(ADM).json()
+    assert [(row["file_id"], row["original_name"]) for row in listed] == [(first, "b.xlsx")]
+
+
+def test_a_delete_is_audited(client):
+    login(client, ADMISSION)
+    file_id = upload(client, ADM, admission_bytes(), "new.xlsx").json()["file_id"]
+    client.delete(f"{ADM}/{file_id}")
+    assert ("admission.delete", "ok") in audit_actions(client)
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +519,8 @@ def test_every_action_lands_in_the_audit_log(client):
     assert actions == [
         "auth.login",
         "blacklist.upload",
+        # An upload is active at once, and that is recorded as an activation.
+        "blacklist.activate",
         "blacklist.download",
         "blacklist.preview",
         "blacklist.activate",

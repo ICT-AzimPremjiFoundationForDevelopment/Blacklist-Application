@@ -2,10 +2,12 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { ApiError } from "./api/client";
 import { SIGN_IN_PATH, useSession } from "./api/hooks";
+import { ROLE_LABEL } from "./api/types";
 import type { Role } from "./api/types";
 import Layout from "./components/Layout";
 import RoleChooser from "./components/RoleChooser";
 import SignIn from "./components/SignIn";
+import { FEATURE_RUNS } from "./features";
 import AdmissionFiles from "./screens/AdmissionFiles";
 import BlacklistFiles from "./screens/BlacklistFiles";
 import Review from "./screens/Review";
@@ -31,7 +33,7 @@ function RoleGate({
     return (
       <div className="card">
         <p className="empty">
-          This screen is for the <strong>{need}</strong> role.
+          This screen is for the <strong>{ROLE_LABEL[need]}</strong> role.
         </p>
       </div>
     );
@@ -102,7 +104,7 @@ export default function App() {
             </RoleGate>
           }
         />
-        <Route path="/runs" element={<Runs />} />
+        {FEATURE_RUNS && <Route path="/runs" element={<Runs />} />}
         <Route path="*" element={<Navigate to={home} replace />} />
       </Route>
     </Routes>

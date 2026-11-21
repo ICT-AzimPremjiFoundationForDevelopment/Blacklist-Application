@@ -310,6 +310,12 @@ numbers or database ids. Re-upload the same spreadsheets next month and
 reviewer decisions re-attach to the same logical pairs, so nobody
 re-adjudicates work already done.
 
+The applicant's own identity across runs is their **admission ID**, which
+the new-records file must carry (unique, non-blank; a header like "Admission
+ID" is detected ahead of any other ID column). `run` scores only applicants
+who are new, whose data changed, or who were last scored against a different
+list or config; the rest are carried over and `run` reports how many.
+
 ## Known limits
 
 - **Married women's records.** One dataset may hold the father's name where the

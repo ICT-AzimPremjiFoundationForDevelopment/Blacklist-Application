@@ -29,6 +29,9 @@ def engine() -> Engine:
             # SQLite's default rejects a connection used from another thread,
             # and the job worker is another thread.
             connect_args={"check_same_thread": False} if is_sqlite else {},
+            # A server database: Cloud SQL closes idle connections, so test
+            # each one before use rather than fail the request that gets it.
+            **({} if is_sqlite else {"pool_pre_ping": True, "pool_recycle": 1800}),
         )
         if is_sqlite:
             # WAL lets readers work while a long scoring run writes, which is

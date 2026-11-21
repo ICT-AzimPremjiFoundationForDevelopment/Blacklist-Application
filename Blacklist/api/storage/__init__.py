@@ -21,6 +21,11 @@ def build_storage(settings: Settings) -> Storage:
             root = paths.root() / root
         return LocalStorage(root)
 
+    if settings.storage_backend == "gcs":
+        from .gcs import GcsStorage
+
+        return GcsStorage(settings.storage_gcs_bucket, settings.storage_gcs_prefix)
+
     if settings.storage_backend == "blob":
         raise NotImplementedError(
             "Azure Blob storage is not implemented yet. The port is "

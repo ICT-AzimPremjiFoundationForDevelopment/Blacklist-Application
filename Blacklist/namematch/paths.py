@@ -158,8 +158,11 @@ def db_path(name: str | Path) -> Path:
     ids restart per database they collide on names like `review_run1.xlsx`.
 
     Anything carrying its own directory -- absolute or relative -- is left
-    alone, so `--db D:\\elsewhere\\match.db` still does what it says.
+    alone, so `--db D:\\elsewhere\\match.db` still does what it says. So is a
+    database URL (`--db postgresql+psycopg://...`), which is not a path at all.
     """
+    if isinstance(name, str) and "://" in name:
+        return name  # type: ignore[return-value]
     path = Path(name)
     if path.is_absolute() or path.parent != Path("."):
         return path

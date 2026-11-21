@@ -71,6 +71,10 @@ def cmd_run(args) -> int:
     print(f"run {summary.run_id}  (similarity backend: {BACKEND})")
     print(f"  list records      {summary.list_count}")
     print(f"  new records       {summary.new_count}")
+    print(
+        f"  scored            {summary.scored_count}"
+        f"  ({summary.new_count - summary.scored_count} unchanged since an earlier run)"
+    )
     print(f"  comparisons       {summary.compared:,}")
     print(f"  columns (list)    {summary.column_mapping_list}")
     print(f"  columns (new)     {summary.column_mapping_new}")
@@ -208,10 +212,11 @@ def cmd_inspect(args) -> int:
 def cmd_runs(args) -> int:
     conn = db.connect(args.db)
     try:
-        rows = conn.execute(
+        rows = db.rows(
+            conn,
             """SELECT run_id, created_at, list_count, new_count, pair_count, notes
-               FROM runs ORDER BY run_id DESC"""
-        ).fetchall()
+               FROM runs ORDER BY run_id DESC""",
+        )
     finally:
         conn.close()
     if not rows:

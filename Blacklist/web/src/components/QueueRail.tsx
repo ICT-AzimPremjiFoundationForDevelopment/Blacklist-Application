@@ -1,104 +1,267 @@
 import { useEffect, useRef } from "react";
 
-import type { Bucket, PairSummary, Verdict } from "../api/types";
+import {
+  APPLICANT_OUTCOME_LABEL,
+  CHANGE_LABEL,
+  NO_MATCH_LABEL,
+  bestScore,
+  filterKey,
+  groupOutcome,
+  isComplete,
+  onList,
+} from "../api/applicants";
+import type {
+  ApplicantFilter,
+  ApplicantGroup,
+  ApplicantOutcome,
+  ListFilter,
+} from "../api/applicants";
+import { BUCKET_LABEL } from "../api/types";
+import type { ListType } from "../api/types";
+
+const LIST_FILTER_LABEL: Record<ListType, string> = {
+  black: "Match with Blacklist",
+  blue: "Match with Bluelist",
+};
+
+/**
+ * The classified-list filters, above the buckets, so a reviewer can take one
+ * list's matches first. An applicant with matches on both lists is under both.
+ * Clicking the active one again shows everyone.
+ */
+export function ListFilterBar({
+  groups,
+  filter,
+  onChange,
+}: {
+  groups: ApplicantGroup[];
+  filter: ListFilter;
+  onChange: (next: ListFilter) => void;
+}) {
+  return (
+    <div className="filters list-filters" role="group" aria-label="Filter by classified list">
+      {(Object.keys(LIST_FILTER_LABEL) as ListType[]).map((list) => {
+        const count = groups.filter((g) => onList(g, list)).length;
+        return (
+          <button
+            key={list}
+            type="button"
+            className={`filter-chip list-chip-${list}${filter === list ? " on" : ""}`}
+            aria-pressed={filter === list}
+            aria-label={`${LIST_FILTER_LABEL[list]}, ${count}`}
+            onClick={() => onChange(filter === list ? "all" : list)}
+          >
+            <span className="list-swatch" aria-hidden="true" />
+            {LIST_FILTER_LABEL[list]} <span className="count">{count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 /** Bucket, shown as a letter as well as a colour. */
-const BUCKET_LETTER: Record<Bucket, string> = {
-  strong: "S",
+const FILTER_LETTER: Record<Exclude<ApplicantFilter, "all">, string> = {
+  strong: "H",
   medium: "M",
   low: "L",
+  none: "N",
+};
+
+export const FILTER_LABEL: Record<Exclude<ApplicantFilter, "all">, string> = {
+  ...BUCKET_LABEL,
+  none: NO_MATCH_LABEL,
+};
+
+/** Shorter text for the filter buttons, so they fit the rail; the full label is on hover. */
+const CHIP_LABEL: Record<Exclude<ApplicantFilter, "all">, string> = {
+  ...BUCKET_LABEL,
+  none: "No Match",
 };
 
 /**
- * Verdict, shown as a glyph as well as a colour.
+ * Applicant outcome, shown as a glyph as well as a colour.
  *
- * The palette reuses the same red for `strong` and `not_match`, and the same
- * amber for `medium` and `unsure`, so hue alone cannot carry both signals in
+ * The palette reuses the same red for `strong` (High) and Fail, and the same
+ * amber for `medium` and pending, so hue alone cannot carry both signals in
  * one row -- the shape is what distinguishes them.
  */
-const VERDICT_GLYPH: Record<Verdict, string> = {
-  match: "✓", // check
-  not_match: "✗", // ballot x
-  unsure: "?",
+const OUTCOME_GLYPH: Record<ApplicantOutcome, string> = {
+  pass: "✓", // check
+  fail: "✗", // ballot x
+  pending: "", // the empty ring is the mark
 };
 
-const VERDICT_LABEL: Record<Verdict, string> = {
-  match: "match",
-  not_match: "not a match",
-  unsure: "unsure",
+/** The verdict-mark colour classes are keyed by the stored verdict. */
+const OUTCOME_CLASS: Record<ApplicantOutcome, string> = {
+  pass: " v-not_match",
+  fail: " v-match",
+  pending: "",
 };
 
 /**
- * The queue, in its fixed order.
+ * The bucket filters, which double as the legend: High, Medium, Low and
+ * No Match. Clicking the active one again shows everyone.
+ */
+export function FilterBar({
+  groups,
+  filter,
+  onChange,
+}: {
+  groups: ApplicantGroup[];
+  filter: ApplicantFilter;
+  onChange: (next: ApplicantFilter) => void;
+}) {
+  const counts: Record<Exclude<ApplicantFilter, "all">, number> = {
+    strong: 0,
+    medium: 0,
+    low: 0,
+    none: 0,
+  };
+  for (const group of groups) counts[filterKey(group)] += 1;
+
+  return (
+    <div className="filters" role="group" aria-label="Filter applicants">
+      <button
+        type="button"
+        className={`filter-chip${filter === "all" ? " on" : ""}`}
+        aria-pressed={filter === "all"}
+        onClick={() => onChange("all")}
+      >
+        All <span className="count">{groups.length}</span>
+      </button>
+      {(Object.keys(FILTER_LETTER) as Exclude<ApplicantFilter, "all">[]).map((key) => (
+        <button
+          key={key}
+          type="button"
+          className={`filter-chip b-${key}${filter === key ? " on" : ""}`}
+          aria-pressed={filter === key}
+          aria-label={`${FILTER_LABEL[key]}, ${counts[key]}`}
+          title={FILTER_LABEL[key]}
+          onClick={() => onChange(filter === key ? "all" : key)}
+        >
+          <span className="bucket-mark" style={{ padding: "0 3px" }}>
+            {FILTER_LETTER[key]}
+          </span>
+          {CHIP_LABEL[key]} <span className="count">{counts[key]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The applicants, one row each, in a fixed order.
  *
- * Positions are server-assigned and never renumbered, so this list renders
- * them verbatim rather than using the array index -- a gap in the numbers is
- * information (a filtered run), not a bug to paper over.
+ * A matched applicant is numbered by the server-assigned position of their
+ * first match, and positions are never renumbered -- so a gap in the numbers
+ * is information (a second match, or a filter), not a bug to paper over.
+ * Applicants with no match follow, unnumbered: they have no place in the
+ * queue because there is nothing to review.
  */
 export default function QueueRail({
-  pairs,
+  groups,
   currentKey,
   onPick,
 }: {
-  pairs: PairSummary[];
+  groups: ApplicantGroup[];
   currentKey: string | null;
-  onPick: (pair: PairSummary) => void;
+  onPick: (group: ApplicantGroup) => void;
 }) {
   const currentRef = useRef<HTMLButtonElement | null>(null);
 
-  // Keep the open pair visible when it changes by keyboard rather than click.
+  // Keep the open applicant visible when it changes by keyboard rather than click.
   useEffect(() => {
     currentRef.current?.scrollIntoView({ block: "nearest" });
   }, [currentKey]);
 
   return (
     <div className="rail-list">
-      {pairs.map((pair) => {
-        const isCurrent = pair.pair_key === currentKey;
+      {groups.map((group) => {
+        const isCurrent = group.applicant_key === currentKey;
+        const key = filterKey(group);
+        const best = group.pairs[0];
+        const outcome = groupOutcome(group);
+        const decided = group.pairs.filter(
+          (p) => p.verdict === "match" || p.verdict === "not_match",
+        ).length;
+        const many = group.pairs.length > 1;
+        const score = bestScore(group);
+
+        let second: string;
+        if (!best) second = NO_MATCH_LABEL;
+        else if (many) second = `${group.pairs.length} matches · ${decided} decided`;
+        else second = best.blacklist_name;
+
         return (
           <button
-            key={pair.pair_key}
+            key={group.applicant_key}
             ref={isCurrent ? currentRef : null}
             type="button"
             className={[
               "rail-item",
-              `b-${pair.bucket}`,
+              `b-${key}`,
               isCurrent ? "current" : "",
-              pair.verdict ? "done" : "",
+              // An unmatched applicant needs no review, but is not dimmed as
+              // reviewed: nobody has looked at them.
+              best && isComplete(group) ? "done" : "",
             ]
               .filter(Boolean)
               .join(" ")}
-            onClick={() => onPick(pair)}
+            onClick={() => onPick(group)}
             aria-current={isCurrent ? "true" : undefined}
             title={
-              `${pair.admission_name} vs ${pair.blacklist_name} — ` +
-              `${pair.bucket}, ${pair.total.toFixed(1)}` +
-              (pair.verdict ? ` — ${VERDICT_LABEL[pair.verdict]}` : "")
+              `${group.admission_name} — ` +
+              (!best
+                ? NO_MATCH_LABEL
+                : many
+                  ? `${group.pairs.length} matches, best ${BUCKET_LABEL[best.bucket]} ${best.total.toFixed(1)}`
+                  : `vs ${best.blacklist_name}, ${BUCKET_LABEL[best.bucket]} ${best.total.toFixed(1)}`) +
+              ` — ${APPLICANT_OUTCOME_LABEL[outcome]}`
             }
           >
-            <span className="pos">{pair.queue_position}</span>
-            <span className="bucket-mark" aria-label={pair.bucket}>
-              {BUCKET_LETTER[pair.bucket]}
+            <span className="pos">{group.queue_position ?? ""}</span>
+            <span className="bucket-mark" aria-label={FILTER_LABEL[key]}>
+              {FILTER_LETTER[key]}
             </span>
             <span className="who">
-              <span className="who-name">{pair.admission_name}</span>
+              <span className="who-name">{group.admission_name}</span>
+              {group.change && (
+                <span
+                  className={`change-tag change-${group.change}`}
+                  title={
+                    group.change === "new"
+                      ? "First brought in by the latest upload"
+                      : "Details changed in the latest upload"
+                  }
+                >
+                  {CHANGE_LABEL[group.change]}
+                </span>
+              )}
               <br />
               <span className="faint" style={{ fontSize: 11.5 }}>
-                {pair.blacklist_name}
+                {second}
               </span>
             </span>
             <span
-              className={`verdict-mark${pair.verdict ? ` v-${pair.verdict}` : ""}`}
+              className="rail-score"
+              aria-label={score === null ? undefined : `${many ? "best match score" : "match score"} ${score.toFixed(1)}`}
+              title={many ? "Best match score" : "Match score"}
+            >
+              {score === null ? "" : score.toFixed(1)}
+            </span>
+            <span
+              className={`verdict-mark${OUTCOME_CLASS[outcome]}`}
               aria-label={
-                pair.verdict ? VERDICT_LABEL[pair.verdict] : "not yet reviewed"
+                outcome === "pending" ? "not yet decided" : APPLICANT_OUTCOME_LABEL[outcome]
               }
             >
-              {pair.verdict ? VERDICT_GLYPH[pair.verdict] : "·"}
+              {OUTCOME_GLYPH[outcome]}
             </span>
           </button>
         );
       })}
-      {!pairs.length && <p className="empty">No flagged pairs.</p>}
+      {!groups.length && <p className="empty">No applicants in this filter.</p>}
     </div>
   );
 }

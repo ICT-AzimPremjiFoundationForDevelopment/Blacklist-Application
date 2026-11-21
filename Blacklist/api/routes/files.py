@@ -1,27 +1,31 @@
-"""Upload, list, download, preview and activate -- for both roles.
+"""Upload, list, download, preview, activate and delete -- for both roles.
 
 The two role boundaries this module enforces:
 
   Blacklist files  -- only a Blacklist Owner may upload, list, download,
-                      preview or activate one. The Admission Team has no
+                      preview or activate one. There is only ever one: an
+                      upload replaces the previous file and is active at once. The Admission Team has no
                       endpoint here at all, by design: a run uses whichever
                       version is active, so they never need to see the list
                       and cannot pick an older version to probe against.
+                      The one exception is /blacklist-status, which says
+                      only that the active version changed, and when.
 
-  Admission files  -- only the Admission Team may upload them, and a member
-                      sees only their own uploads. That keeps the eventual
-                      pair view bounded to people who actually applied.
+  Admission files  -- only the Admission Team may upload them. There is
+                      one applicant file for the whole team: an upload
+                      replaces the previous one. Review Matches shows the
+                      applicants in the file the latest run scored.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from .. import audit
-from ..deps import AdmissionTeam, BlacklistOwner, Config, Db
-from ..models import FileKind, UploadedFile, utcnow
+from ..deps import AdmissionTeam, AnyRole, BlacklistOwner, Config, Db
+from ..models import AuditLog, FileKind, Job, JobState, UploadedFile, utcnow
 from ..storage import build_storage
 from ..uploads import save_upload
 
@@ -99,6 +103,65 @@ def _download(db, request, principal, row: UploadedFile, cfg) -> StreamingRespon
             )
         },
     )
+
+
+def _delete(db, request, principal, row: UploadedFile) -> Response:
+    """Withdraw an upload made by mistake.
+
+    A soft delete: the row is marked and drops out of every list, lookup and
+    run start, but stays in the database, and the stored blob stays too.
+    Completed runs and the audit log name this file_id, and the review queue
+    was built from it, so erasing it would leave them pointing at nothing.
+    """
+    open_job = db.scalars(
+        select(Job).where(
+            or_(
+                Job.admission_file_id == row.file_id,
+                Job.blacklist_file_id == row.file_id,
+            ),
+            Job.state.in_((JobState.QUEUED.value, JobState.RUNNING.value)),
+        )
+    ).first()
+    refusal = None
+    if open_job is not None:
+        # The worker reads the file when it picks the job up.
+        refusal = (
+            f"job {open_job.job_id} is still scoring this file. Wait for it "
+            "to finish before deleting the file."
+        )
+    if refusal is not None:
+        audit.record(
+            db,
+            request,
+            action=f"{row.kind}.delete",
+            principal=principal,
+            target_kind="uploaded_file",
+            target_id=row.file_id,
+            outcome="error",
+            reason=refusal,
+        )
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, refusal)
+
+    # The active classified list can be deleted too. That leaves no active
+    # version, and run starts are refused -- with a message saying so --
+    # until the owner marks another one active. The web app warns first.
+    was_active = row.is_active
+    row.is_active = False
+    row.deleted_at = utcnow()
+    audit.record(
+        db,
+        request,
+        action=f"{row.kind}.delete",
+        principal=principal,
+        target_kind="uploaded_file",
+        target_id=row.file_id,
+        original_name=row.original_name,
+        sha256=row.sha256,
+        was_active=was_active,
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _cell(value):
@@ -183,9 +246,46 @@ async def upload_blacklist(
     principal: BlacklistOwner,
     file: UploadFile = File(...),
 ):
+    """Replace the classified file.
+
+    There is only ever one: the upload becomes the active file at once, and
+    the one it replaces is soft-deleted, the same as a delete. Refused while
+    a run is scoring, since the worker reads the file when it picks a job up.
+    """
+    open_job = db.scalars(
+        select(Job).where(Job.state.in_((JobState.QUEUED.value, JobState.RUNNING.value)))
+    ).first()
+    if open_job is not None:
+        refusal = (
+            f"job {open_job.job_id} is still scoring against the current classified "
+            "file. Wait for it to finish before uploading a new one."
+        )
+        audit.record(
+            db,
+            request,
+            action="blacklist.upload",
+            principal=principal,
+            outcome="error",
+            reason=refusal,
+        )
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, refusal)
+
     row = save_upload(
         db, build_storage(cfg), cfg, principal, FileKind.BLACKLIST, file
     )
+    replaced = db.scalars(
+        select(UploadedFile).where(
+            UploadedFile.kind == FileKind.BLACKLIST.value,
+            UploadedFile.deleted_at.is_(None),
+            UploadedFile.file_id != row.file_id,
+        )
+    ).all()
+    for old in replaced:
+        old.is_active = False
+        old.deleted_at = utcnow()
+    was_active = row.is_active
+    row.is_active = True
     audit.record(
         db,
         request,
@@ -196,7 +296,20 @@ async def upload_blacklist(
         original_name=row.original_name,
         sha256=row.sha256,
         row_count=row.row_count,
+        replaced=[old.file_id for old in replaced],
     )
+    if not was_active:
+        # /blacklist-status reads the activation time from here.
+        audit.record(
+            db,
+            request,
+            action="blacklist.activate",
+            principal=principal,
+            target_kind="uploaded_file",
+            target_id=row.file_id,
+            original_name=row.original_name,
+            row_count=row.row_count,
+        )
     db.commit()
     return _as_json(row)
 
@@ -255,6 +368,13 @@ async def download_blacklist(
     return _download(db, request, principal, _load(db, file_id, FileKind.BLACKLIST), cfg)
 
 
+@router.delete("/blacklist-files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_blacklist(
+    file_id: int, request: Request, db: Db, principal: BlacklistOwner
+):
+    return _delete(db, request, principal, _load(db, file_id, FileKind.BLACKLIST))
+
+
 @router.get("/blacklist-files/{file_id}/preview")
 async def preview_blacklist(
     file_id: int,
@@ -268,18 +388,52 @@ async def preview_blacklist(
     return _preview(db, request, principal, row, cfg, min(limit, PREVIEW_MAX_ROWS))
 
 
+@router.get("/blacklist-status")
+async def blacklist_status(db: Db, principal: AnyRole):
+    """Which classified-list version runs score against now, and since when.
+
+    Open to both roles so the Admission Team can be told when the list
+    changes and re-score. It names the version by file id -- which runs
+    already show them -- and never the file's name or contents.
+    """
+    row = db.scalars(
+        select(UploadedFile).where(
+            UploadedFile.kind == FileKind.BLACKLIST.value,
+            UploadedFile.is_active.is_(True),
+            UploadedFile.deleted_at.is_(None),
+        )
+    ).first()
+    if row is None:
+        return {"active": None}
+    # Activation flips a flag rather than stamping a time, so the time comes
+    # from the audit log. A version made active before that was recorded
+    # falls back to its upload time.
+    activated_at = db.scalars(
+        select(AuditLog.at)
+        .where(
+            AuditLog.action == "blacklist.activate",
+            AuditLog.target_id == str(row.file_id),
+            AuditLog.outcome == "ok",
+        )
+        .order_by(AuditLog.at.desc())
+    ).first()
+    return {
+        "active": {
+            "version": row.file_id,
+            "activated_at": activated_at or row.uploaded_at,
+            "row_count": row.row_count,
+        }
+    }
+
+
 # ---------------------------------------------------------------------------
 # Admission files -- Admission Team only, and only their own
 # ---------------------------------------------------------------------------
 
 
 def _own_admission(db, file_id: int, principal) -> UploadedFile:
-    row = _load(db, file_id, FileKind.ADMISSION)
-    if row.uploaded_by != principal.subject:
-        # 404 rather than 403: a member of the team learns nothing about which
-        # file ids other members hold.
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such file")
-    return row
+    # The applicant file is the team's, not the uploader's.
+    return _load(db, file_id, FileKind.ADMISSION)
 
 
 @router.post("/admission-files", status_code=status.HTTP_201_CREATED)
@@ -290,9 +444,43 @@ async def upload_admission(
     principal: AdmissionTeam,
     file: UploadFile = File(...),
 ):
+    """Replace the team's applicant file.
+
+    The one it replaces is soft-deleted, the same as a delete; its runs and
+    outcomes stay. Refused while a run is scoring, since the worker reads the
+    file when it picks a job up.
+    """
+    open_job = db.scalars(
+        select(Job).where(Job.state.in_((JobState.QUEUED.value, JobState.RUNNING.value)))
+    ).first()
+    if open_job is not None:
+        refusal = (
+            f"job {open_job.job_id} is still scoring the current applicant file. "
+            "Wait for it to finish before uploading a new one."
+        )
+        audit.record(
+            db,
+            request,
+            action="admission.upload",
+            principal=principal,
+            outcome="error",
+            reason=refusal,
+        )
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, refusal)
+
     row = save_upload(
         db, build_storage(cfg), cfg, principal, FileKind.ADMISSION, file
     )
+    replaced = db.scalars(
+        select(UploadedFile).where(
+            UploadedFile.kind == FileKind.ADMISSION.value,
+            UploadedFile.deleted_at.is_(None),
+            UploadedFile.file_id != row.file_id,
+        )
+    ).all()
+    for old in replaced:
+        old.deleted_at = utcnow()
     audit.record(
         db,
         request,
@@ -303,6 +491,7 @@ async def upload_admission(
         original_name=row.original_name,
         sha256=row.sha256,
         row_count=row.row_count,
+        replaced=[old.file_id for old in replaced],
     )
     db.commit()
     return _as_json(row)
@@ -314,7 +503,6 @@ async def list_admissions(db: Db, principal: AdmissionTeam):
         select(UploadedFile)
         .where(
             UploadedFile.kind == FileKind.ADMISSION.value,
-            UploadedFile.uploaded_by == principal.subject,
             UploadedFile.deleted_at.is_(None),
         )
         .order_by(UploadedFile.uploaded_at.desc())
@@ -327,6 +515,13 @@ async def download_admission(
     file_id: int, request: Request, db: Db, cfg: Config, principal: AdmissionTeam
 ):
     return _download(db, request, principal, _own_admission(db, file_id, principal), cfg)
+
+
+@router.delete("/admission-files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_admission(
+    file_id: int, request: Request, db: Db, principal: AdmissionTeam
+):
+    return _delete(db, request, principal, _own_admission(db, file_id, principal))
 
 
 @router.get("/admission-files/{file_id}/preview")

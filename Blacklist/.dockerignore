@@ -1,0 +1,38 @@
+# Workbooks and databases hold names, dates of birth and mobile numbers.
+# None of it belongs in an image.
+Blacklist/
+New Admissions/
+Results/
+var/
+*.xlsx
+*.xlsm
+*.xls
+*.docx
+*.db
+*.db-*
+*.bak
+docs/
+
+# Secrets
+.env
+.env.*
+web/.env.local
+
+# Local build and tool output -- the image builds its own
+.venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+*.egg-info/
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo
+
+# Not needed at runtime
+tests/
+files/
+.git/
+.vscode/
+.claude/
+Dockerfile
+.dockerignore

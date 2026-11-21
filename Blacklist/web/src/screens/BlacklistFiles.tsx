@@ -1,40 +1,45 @@
 import { useRef, useState } from "react";
 
 import {
-  downloadFile,
-  useActivate,
+  useDeleteFile,
   useFiles,
   usePreview,
   useUpload,
 } from "../api/hooks";
 import {
+  DeleteButton,
   ErrorNotice,
   formatBytes,
   formatWhen,
   Tag,
 } from "../components/Layout";
 
-/** Blacklist Owner only. The Admission Team has no endpoint here at all. */
+/**
+ * Blacklist Owner only. The Admission Team has no endpoint here at all.
+ *
+ * There is one classified file. An upload replaces it and is active at once,
+ * so choosing a file while one is already there asks first.
+ */
 export default function BlacklistFiles() {
   const files = useFiles("blacklist", true);
   const upload = useUpload("blacklist");
-  const activate = useActivate();
+  const remove = useDeleteFile("blacklist");
   const input = useRef<HTMLInputElement | null>(null);
   const [previewing, setPreviewing] = useState<number | null>(null);
   const preview = usePreview("blacklist", previewing);
+  const current = files.data?.[0] ?? null;
+  const [replacing, setReplacing] = useState<File | null>(null);
+
+  const send = (file: File) =>
+    upload.mutate(file, { onSuccess: () => setPreviewing(null) });
 
   return (
     <>
-      <h1>Blacklist</h1>
-      <p className="lede">
-        The reference list. Exactly one version is active, and that is the one
-        every scoring run uses &mdash; the Admission Team cannot choose a
-        different one.
-      </p>
+      <h1>Classified list</h1>
 
       <div className="card">
         <div className="card-head">
-          <h2>Versions</h2>
+          <h2>Classified file</h2>
           <div className="row">
             <input
               ref={input}
@@ -43,23 +48,48 @@ export default function BlacklistFiles() {
               style={{ display: "none" }}
               onChange={(event) => {
                 const file = event.target.files?.[0];
-                if (file) upload.mutate(file);
+                if (file) current ? setReplacing(file) : send(file);
                 event.target.value = "";
               }}
             />
             <button
               className="btn btn-primary"
               onClick={() => input.current?.click()}
-              disabled={upload.isPending}
+              disabled={upload.isPending || replacing !== null}
             >
-              {upload.isPending ? "Uploading..." : "Upload a version"}
+              {upload.isPending ? "Uploading..." : "Upload Classified File"}
             </button>
           </div>
         </div>
 
-        {upload.isError && (
+        {replacing && current && (
+          <div className="card-body replace-confirm">
+            <span>
+              Replace <strong>{current.original_name}</strong> with{" "}
+              <strong>{replacing.name}</strong>? The new file is used for every
+              applicant list scored from now on, and the Admission Team is told
+              it changed.
+            </span>
+            <span className="row" style={{ gap: 6 }}>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  send(replacing);
+                  setReplacing(null);
+                }}
+              >
+                Replace
+              </button>
+              <button className="btn btn-sm" onClick={() => setReplacing(null)}>
+                Cancel
+              </button>
+            </span>
+          </div>
+        )}
+
+        {(upload.isError || remove.isError) && (
           <div className="card-body">
-            <ErrorNotice error={upload.error} />
+            <ErrorNotice error={upload.error ?? remove.error} />
           </div>
         )}
 
@@ -90,15 +120,6 @@ export default function BlacklistFiles() {
                   <td className="dim">{file.uploaded_by_email}</td>
                   <td>
                     <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-                      {!file.is_active && (
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => activate.mutate(file.file_id)}
-                          disabled={activate.isPending}
-                        >
-                          Make active
-                        </button>
-                      )}
                       <button
                         className="btn btn-sm"
                         onClick={() =>
@@ -109,14 +130,17 @@ export default function BlacklistFiles() {
                       >
                         {previewing === file.file_id ? "Hide" : "View"}
                       </button>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() =>
-                          downloadFile(`/api/blacklist-files/${file.file_id}/download`)
+                      <DeleteButton
+                        // It is the only file, so deleting it leaves none.
+                        prompt="Delete the classified file? Applicant lists cannot be scored until a new one is uploaded."
+                        onDelete={() =>
+                          remove.mutate(file.file_id, {
+                            onSuccess: () =>
+                              previewing === file.file_id && setPreviewing(null),
+                          })
                         }
-                      >
-                        Download
-                      </button>
+                        disabled={remove.isPending}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -127,7 +151,7 @@ export default function BlacklistFiles() {
 
         {files.data && !files.data.length && (
           <p className="empty">
-            No blacklist uploaded yet. Runs cannot start until one is active.
+            No classified file uploaded yet. Applicant lists cannot be scored until one is.
           </p>
         )}
         <ErrorNotice error={files.error} />
@@ -140,7 +164,7 @@ export default function BlacklistFiles() {
             {preview.data?.truncated && (
               <span className="faint" style={{ fontSize: 12.5 }}>
                 first {preview.data.rows.length} of {preview.data.row_count} rows
-                &mdash; download the file for the rest
+                shown
               </span>
             )}
           </div>

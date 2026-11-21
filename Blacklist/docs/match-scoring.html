@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Match Scoring Explained</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,650&family=Public+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a single reading column of numbered steps, with a ledger-style
+   weight bar and one live calculator where the arithmetic happens. */
+:root {
+  --paper: #f6f8fa;
+  --sheet: #ffffff;
+  --ink: #18212e;
+  --ink-dim: #4d5868;
+  --ink-faint: #7a8494;
+  --rule: #dde2e9;
+  --accent: #0e6a6a;
+  --accent-soft: #e2f1f0;
+  --strong: #b23a26;
+  --strong-soft: #fbe9e5;
+  --medium: #946100;
+  --medium-soft: #fbf0d9;
+  --low: #3d5d8f;
+  --low-soft: #e6edf7;
+  --drop: #6b7380;
+  --drop-soft: #eceef1;
+  --f-name: #0e6a6a;
+  --f-dob: #2f5d9e;
+  --f-mobile: #7a4fa3;
+  --f-father: #a3672a;
+  --f-mother: #b0476b;
+  --on-field: #ffffff;
+  --display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --radius: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #12171e; --sheet: #19202a; --ink: #e7ebf0; --ink-dim: #b1bac6; --ink-faint: #848e9b;
+    --rule: #2b3440; --accent: #5cc4c0; --accent-soft: #163331;
+    --strong: #f08a74; --strong-soft: #3a1d17; --medium: #e2b553; --medium-soft: #33280f;
+    --low: #8fb0e6; --low-soft: #1b2639; --drop: #9aa2ae; --drop-soft: #232a34;
+    --f-name: #5cc4c0; --f-dob: #7fa6e6; --f-mobile: #b896de; --f-father: #d9a066; --f-mother: #e28aa8; --on-field: #12171e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #12171e; --sheet: #19202a; --ink: #e7ebf0; --ink-dim: #b1bac6; --ink-faint: #848e9b;
+  --rule: #2b3440; --accent: #5cc4c0; --accent-soft: #163331;
+  --strong: #f08a74; --strong-soft: #3a1d17; --medium: #e2b553; --medium-soft: #33280f;
+  --low: #8fb0e6; --low-soft: #1b2639; --drop: #9aa2ae; --drop-soft: #232a34;
+  --f-name: #5cc4c0; --f-dob: #7fa6e6; --f-mobile: #b896de; --f-father: #d9a066; --f-mother: #e28aa8; --on-field: #12171e;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 16px;
+  line-height: 1.6;
+  padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 48px; }
+
+h1, h2, h3 { font-family: var(--display); font-weight: 650; line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.75rem); letter-spacing: -0.01em; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: 1.15rem; font-weight: 600; }
+p { margin: 0; max-width: 65ch; }
+.dim { color: var(--ink-dim); }
+.mono { font-family: var(--mono); font-size: 0.88em; }
+.eyebrow { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.09em; font-weight: 600; color: var(--accent); }
+.num { font-variant-numeric: tabular-nums; }
+code { font-family: var(--mono); font-size: 0.86em; background: var(--drop-soft); padding: 1px 5px; border-radius: 4px; }
+
+header { display: flex; flex-direction: column; gap: 14px; border-bottom: 1px solid var(--rule); padding-bottom: 32px; }
+header .lede { font-size: 1.12rem; color: var(--ink-dim); }
+
+/* the five-step route */
+.route { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; counter-reset: step; }
+.route li { counter-increment: step; background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px; font-size: 0.9rem; line-height: 1.35; }
+.route li::before { content: counter(step); display: block; font-family: var(--mono); font-size: 0.8rem; color: var(--accent); margin-bottom: 4px; }
+.route a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.route a:hover, .route a:focus-visible { color: var(--accent); text-decoration: underline; }
+@media (max-width: 640px) { .route { grid-template-columns: 1fr 1fr; } }
+
+section { display: flex; flex-direction: column; gap: 18px; scroll-margin-top: 16px; }
+.step-head { display: flex; flex-direction: column; gap: 6px; }
+.block { display: flex; flex-direction: column; gap: 10px; }
+ul.points { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; max-width: 65ch; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--sheet); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-faint); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.arrow { color: var(--ink-faint); padding: 0 4px; }
+
+/* weight bar */
+.weights { display: flex; height: 54px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--rule); }
+.weights div { display: flex; flex-direction: column; justify-content: center; padding: 0 10px; color: var(--on-field); font-size: 0.82rem; line-height: 1.2; min-width: 0; overflow: hidden; white-space: nowrap; }
+.weights b { font-family: var(--mono); font-size: 1rem; }
+
+.formula { font-family: var(--mono); font-size: 0.9rem; background: var(--sheet); border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+
+/* calculator */
+.calc { background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; padding: 20px; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px; }
+@media (max-width: 680px) { .calc { grid-template-columns: 1fr; } }
+.calc h3 { grid-column: 1 / -1; }
+.calc .intro { grid-column: 1 / -1; font-size: 0.92rem; color: var(--ink-dim); margin-top: -12px; }
+.rows { display: flex; flex-direction: column; gap: 12px; }
+.frow { display: grid; grid-template-columns: 112px minmax(0, 1fr) 52px; align-items: center; gap: 10px; }
+.frow label.field { display: flex; gap: 8px; align-items: center; font-weight: 500; font-size: 0.93rem; cursor: pointer; }
+.frow .val { font-family: var(--mono); font-size: 0.85rem; text-align: right; font-variant-numeric: tabular-nums; }
+.frow.off .ctl, .frow.off .val { opacity: 0.35; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+select { width: 100%; font: inherit; font-size: 0.88rem; padding: 5px 6px; border: 1px solid var(--rule); border-radius: 5px; background: var(--paper); color: var(--ink); }
+input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.result { display: flex; flex-direction: column; gap: 12px; border-left: 1px solid var(--rule); padding-left: 24px; }
+@media (max-width: 680px) { .result { border-left: 0; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 18px; } }
+.score { font-family: var(--display); font-size: 3.2rem; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+.score small { font-size: 1rem; color: var(--ink-faint); font-family: var(--body); font-weight: 400; }
+.kv { display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: 4px 12px; font-size: 0.88rem; }
+.kv dt { color: var(--ink-dim); }
+.kv dd { margin: 0; font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.note { font-size: 0.85rem; color: var(--ink-dim); }
+
+.pill { display: inline-block; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; padding: 3px 9px; border-radius: 999px; }
+.b-strong { color: var(--strong); background: var(--strong-soft); }
+.b-medium { color: var(--medium); background: var(--medium-soft); }
+.b-low { color: var(--low); background: var(--low-soft); }
+.b-drop { color: var(--drop); background: var(--drop-soft); }
+
+.buckets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.buckets div { border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 2px; }
+.buckets b { font-family: var(--mono); font-size: 1.05rem; }
+.buckets span { font-size: 0.84rem; }
+@media (max-width: 560px) { .buckets { grid-template-columns: 1fr 1fr; } }
+
+.rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) { .rules { grid-template-columns: 1fr; } }
+.rule { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 0.92rem; }
+.rule ul { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 5px; }
+.rule .tag { align-self: flex-start; }
+
+.callout { background: var(--accent-soft); border-radius: var(--radius); padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88rem; color: var(--ink-dim); display: flex; flex-direction: column; gap: 6px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .score, .pill { transition: color .2s ease, background-color .2s ease; }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<header>
+  <span class="eyebrow">Applicant Screening · how it works</span>
+  <h1>How a pair gets its match score</h1>
+  <p class="lede">Every person on the uploaded <strong>applicant list</strong> is compared with every person on the active <strong>classified list</strong>. Each comparison produces a score from 0 to 100 and a bucket. The pairs that score high enough land in Review Matches, where you mark them <strong>Pass</strong> (different people) or <strong>Fail</strong> (same person).</p>
+  <ol class="route" aria-label="The five steps">
+    <li><a href="#clean">Clean up the data</a></li>
+    <li><a href="#compare">Compare each field</a></li>
+    <li><a href="#score">Add up the score</a></li>
+    <li><a href="#rules">Apply the rules</a></li>
+    <li><a href="#candidates">Pick candidates</a></li>
+  </ol>
+</header>
+
+<section id="clean">
+  <div class="step-head">
+    <span class="eyebrow">Step 1</span>
+    <h2>Clean up the data</h2>
+  </div>
+  <p>Both lists go through exactly the same clean-up, so spelling and formatting differences don't hide a match. You always see the original values in the review screen; the cleaned form is only used for comparing.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Field</th><th>What happens</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Name</td><td>Lowercased; punctuation and accents removed. Titles (Shri, Smt, Dr, Kumari, Late) and relationship words (S/o, D/o, W/o, bin) are dropped. Single letters are kept as initials.</td><td class="mono">Smt. K. Lakshmi<span class="arrow">→</span>lakshmi + initial k</td></tr>
+        <tr><td></td><td>Every spelling of Muhammad becomes one form. It is part of the name, not a title.</td><td class="mono">Md / Mohd / Mohammed<span class="arrow">→</span>muhammad</td></tr>
+        <tr><td></td><td>Each word also gets a sound-alike form that absorbs transliteration differences (sh→s, th→t, aa→a, w→v, double letters made single).</td><td class="mono">Vishwanath, Viswanath<span class="arrow">→</span>visvanat</td></tr>
+        <tr><td>Date of birth</td><td>Excel dates and about 14 text formats are read, day before month. A 01-January date is flagged as a likely placeholder, because enrolment systems use it when only the year was known.</td><td class="mono">01-01-1990<span class="arrow">→</span>year 1990 only</td></tr>
+        <tr><td>Mobile</td><td>+91, 0 and 091 prefixes are removed; a cell may hold two numbers. Landlines, numbers not starting 6–9 and fillers are thrown out.</td><td class="mono">9999999999, 1234567890<span class="arrow">→</span>ignored</td></tr>
+        <tr><td>Gender</td><td>Reduced to male, female or other.</td><td class="mono">F / Female<span class="arrow">→</span>f</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="step-head">
+    <span class="eyebrow">Step 2</span>
+    <h2>Compare each field</h2>
+  </div>
+
+  <div class="block">
+    <h3>Names: applicant, father and mother</h3>
+    <ul class="points">
+      <li><strong>Word order doesn't matter.</strong> A name is treated as a set of words, because "K. Ramesh" and "Ramesh Kumar K" can be the same person.</li>
+      <li><strong>Each word is compared with each word</strong> using a similarity measure (Jaro-Winkler) that rewards a shared beginning, which suits pairs like Ramesh / Rameshwar. Words scoring under <span class="mono">0.85</span> count as no match at all. A match found only through the sound-alike form is marked down slightly.</li>
+      <li><strong>Common words count for less.</strong> Each word is weighted by how rare it is across both lists. Kumar, Devi and Singh appear so often that matching them proves little; a rare given name proves a lot.</li>
+      <li><strong>Unmatched words pull the score down.</strong> The name score is the weighted share of words that found a partner, out of all words on both sides.</li>
+      <li><strong>Initials:</strong> two matching initials get full credit; an initial against a full word with the same first letter gets half.</li>
+      <li><strong>Swapped parent columns are caught.</strong> If father-to-mother scores clearly better than father-to-father, the crossed pairing is used and the pair is flagged.</li>
+    </ul>
+  </div>
+
+  <div class="block">
+    <h3>Date of birth: fixed tiers</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>How the dates relate</th><th class="r">Credit</th></tr></thead>
+        <tbody>
+          <tr><td>Exact same date</td><td class="r">1.00</td></tr>
+          <tr><td>Day and month swapped, same year <span class="dim">(05-12 vs 12-05)</span></td><td class="r">0.90</td></tr>
+          <tr><td>Same year and month, day within 3</td><td class="r">0.70</td></tr>
+          <tr><td>Same year only</td><td class="r">0.33</td></tr>
+          <tr><td>Same year, but a date is a 01-January placeholder</td><td class="r">0.20</td></tr>
+          <tr><td>Year off by one</td><td class="r">0.17</td></tr>
+          <tr><td>Anything else, or missing</td><td class="r">0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="dim">Two records that both read 01-01-1986 are <em>not</em> treated as an exact match. They are usually two placeholders that share a birth year.</p>
+  </div>
+
+  <div class="block">
+    <h3>Mobile number</h3>
+    <p>An exact match on any number gets full credit. One wrong digit, or two neighbouring digits swapped, gets <span class="mono">0.6</span>. A different number gets nothing, and counts only lightly against the pair, since people change numbers and families share phones.</p>
+  </div>
+</section>
+
+<section id="score">
+  <div class="step-head">
+    <span class="eyebrow">Step 3</span>
+    <h2>Add up the score</h2>
+  </div>
+  <p>Each field carries a share of the 100 points, set by how well it tells people apart.</p>
+  <div class="weights" role="img" aria-label="Field weights: name 28, date of birth 24, mobile 20, father 14, mother 14">
+    <div style="flex:28;background:var(--f-name)"><b>28</b>Name</div>
+    <div style="flex:24;background:var(--f-dob)"><b>24</b>DOB</div>
+    <div style="flex:20;background:var(--f-mobile)"><b>20</b>Mobile</div>
+    <div style="flex:14;background:var(--f-father)"><b>14</b>Father</div>
+    <div style="flex:14;background:var(--f-mother)"><b>14</b>Mother</div>
+  </div>
+  <ul class="points">
+    <li><strong>Only fields filled in on both records count.</strong> Their weights are scaled up so they still add to 100.</li>
+    <li><strong>Sparse records are held back by a confidence factor.</strong> Coverage is the share of the 100 points that could be compared. Confidence reaches 1 once coverage hits 60%, which is roughly name plus date of birth.</li>
+  </ul>
+  <div class="formula" aria-label="Score formula">
+    <span>coverage   = weight of shared fields ÷ 100</span>
+    <span>confidence = √(coverage ÷ 0.60), at most 1</span>
+    <span>score      = Σ (scaled weight × field similarity) × confidence</span>
+  </div>
+
+  <form class="calc" id="calc" autocomplete="off">
+    <h3>Try it</h3>
+    <p class="intro">Tick the fields both records have and set how well they agree. This shows the points total and the score bucket, plus the cap for missing DOB or mobile evidence and the cap for low coverage. The veto and promotion rules in step 4 are not simulated.</p>
+    <div class="rows" id="rows"></div>
+    <div class="result" aria-live="polite">
+      <div class="score num" id="out-score">0<small> / 100</small></div>
+      <div><span class="pill b-drop" id="out-bucket">drop</span></div>
+      <dl class="kv">
+        <dt>Coverage</dt><dd id="out-cov">0%</dd>
+        <dt>Confidence</dt><dd id="out-conf">0.00</dd>
+        <dt>Score before confidence</dt><dd id="out-raw">0.0</dd>
+      </dl>
+      <p class="note" id="out-note"></p>
+    </div>
+  </form>
+</section>
+
+<section id="rules">
+  <div class="step-head">
+    <span class="eyebrow">Step 4</span>
+    <h2>Bucket the score, then apply the rules</h2>
+  </div>
+  <div class="buckets">
+    <div class="b-strong"><b>85+</b><span>High</span></div>
+    <div class="b-medium"><b>60–84</b><span>Medium</span></div>
+    <div class="b-low"><b>45–59</b><span>Low</span></div>
+    <div class="b-drop"><b>&lt; 45</b><span>Dropped, never shown</span></div>
+  </div>
+
+  <div class="block">
+    <h3>Contradictions</h3>
+    <p>Things that disagree add weight against the pair. An exact mobile match can cancel up to 1.5 of it, but never a gender difference.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Disagreement</th><th class="r">Weight</th></tr></thead>
+        <tbody>
+          <tr><td>Gender differs</td><td class="r">2.0</td></tr>
+          <tr><td>Real (non-placeholder) birth years more than 1 apart</td><td class="r">1.5</td></tr>
+          <tr><td>Father's name similarity under 0.55</td><td class="r">1.0</td></tr>
+          <tr><td>Mother's name similarity under 0.55</td><td class="r">1.0</td></tr>
+          <tr><td>Mobile numbers differ</td><td class="r">0.5</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="rules">
+    <div class="rule">
+      <span class="pill b-drop tag">Veto</span>
+      <p>The pair is dropped when:</p>
+      <ul>
+        <li>contradiction weight reaches 2.0, or</li>
+        <li>there is any contradiction and the name similarity is under 0.90.</li>
+      </ul>
+      <p class="dim">Near-identical names with a contradiction still go to review, so a person decides.</p>
+    </div>
+    <div class="rule">
+      <span class="pill b-medium tag">Cap at Medium</span>
+      <p>The pair can't be High when:</p>
+      <ul>
+        <li>there's no supporting DOB or mobile evidence (a name alone never reaches High),</li>
+        <li>the names agree only on common words, like Ramesh <em>Kumar</em> and Mahesh <em>Kumar</em>, or</li>
+        <li>coverage is under 40%.</li>
+      </ul>
+    </div>
+    <div class="rule">
+      <span class="pill b-strong tag">Promote to High</span>
+      <p>With no contradictions at all, the pair becomes High when:</p>
+      <ul>
+        <li>mobile matches exactly and name similarity is 0.90+,</li>
+        <li>mobile and DOB both match exactly, or</li>
+        <li>DOB matches exactly and the name and both parents' names match cleanly (0.95+, no leftover words).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="candidates">
+  <div class="step-head">
+    <span class="eyebrow">Step 5</span>
+    <h2>Pick the candidates to review</h2>
+  </div>
+  <ul class="points">
+    <li><strong>Nothing is pre-filtered.</strong> Every applicant is compared with every classified record, so a true match can't be skipped. About 1.5 million comparisons take seconds.</li>
+    <li><strong>Every match is kept, up to three per applicant,</strong> best first: any classified record scoring 45 or more. You decide each one: the applicant passes only if every match is a Pass, and a single Fail makes the applicant a Fail.</li>
+    <li>Applicants with no pair above 45 never enter the queue and aren't counted in "Reviewed X of Y".</li>
+  </ul>
+</section>
+
+<div class="callout">
+  <h3>When you review a pair</h3>
+  <ul class="points">
+    <li>The bucket is a guide to how much evidence agrees, not a decision. High pairs can still be different people.</li>
+    <li>Flags such as <code>dob_placeholder</code>, <code>parent_fields_swapped</code> or <code>fold_assisted</code> tell you which part of the match is weaker than it looks.</li>
+    <li>A genuine 1 January birthday scores lower on purpose, because it looks the same as a placeholder date.</li>
+  </ul>
+</div>
+
+<footer>
+  <p>All thresholds and weights on this page are the current defaults in the matching engine's configuration (<code>namematch/config.py</code>). They are a starting point, meant to be tuned against pairs the team has already labelled.</p>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var FIELDS = [
+    { key: "name", label: "Name", w: 28, color: "var(--f-name)", kind: "range", on: true, v: 0.90 },
+    { key: "dob", label: "DOB", w: 24, color: "var(--f-dob)", kind: "select", on: true, v: "1",
+      options: [["1", "Exact (1.00)"], ["0.9", "Day/month swapped (0.90)"], ["0.7", "Within 3 days (0.70)"],
+                ["0.333", "Same year (0.33)"], ["0.2", "Placeholder year (0.20)"], ["0.167", "Year ±1 (0.17)"], ["0", "Different (0)"]] },
+    { key: "mobile", label: "Mobile", w: 20, color: "var(--f-mobile)", kind: "select", on: false, v: "1",
+      options: [["1", "Exact (1.00)"], ["0.6", "One-digit typo (0.60)"], ["0", "Different (0)"]] },
+    { key: "father", label: "Father", w: 14, color: "var(--f-father)", kind: "range", on: true, v: 0.80 },
+    { key: "mother", label: "Mother", w: 14, color: "var(--f-mother)", kind: "range", on: false, v: 0.90 }
+  ];
+  var STRUCTURED_DOB = ["1", "0.9", "0.7", "0.333"];
+  var rows = document.getElementById("rows");
+
+  FIELDS.forEach(function (f) {
+    var row = document.createElement("div");
+    row.className = "frow";
+    var ctl;
+    if (f.kind === "range") {
+      ctl = '<input class="ctl" type="range" min="0" max="1" step="0.01" id="v-' + f.key + '" value="' + f.v + '" aria-label="' + f.label + ' similarity">';
+    } else {
+      ctl = '<select class="ctl" id="v-' + f.key + '" aria-label="' + f.label + ' agreement">' +
+        f.options.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === f.v ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+        "</select>";
+    }
+    row.innerHTML =
+      '<label class="field" for="on-' + f.key + '"><input type="checkbox" id="on-' + f.key + '"' + (f.on ? " checked" : "") + '>' +
+      '<span class="swatch" style="background:' + f.color + '"></span>' + f.label + "</label>" +
+      ctl + '<span class="val" id="sv-' + f.key + '"></span>';
+    rows.appendChild(row);
+  });
+
+  function update() {
+    var live = 0, weighted = 0, dobTier = null, mobTier = null;
+    FIELDS.forEach(function (f) {
+      var on = document.getElementById("on-" + f.key).checked;
+      var raw = document.getElementById("v-" + f.key).value;
+      var v = parseFloat(raw);
+      document.getElementById("sv-" + f.key).textContent = v.toFixed(2);
+      document.getElementById("on-" + f.key).closest(".frow").classList.toggle("off", !on);
+      if (!on) return;
+      live += f.w;
+      weighted += f.w * v;
+      if (f.key === "dob") dobTier = raw;
+      if (f.key === "mobile") mobTier = raw;
+    });
+
+    var cov = live / 100;
+    var conf = live ? Math.min(1, Math.sqrt(cov / 0.6)) : 0;
+    var raw = live ? (100 * weighted) / live : 0;
+    var total = raw * conf;
+
+    var bucket = total >= 85 ? "strong" : total >= 60 ? "medium" : total >= 45 ? "low" : "drop";
+    var notes = [];
+    var structured = (dobTier !== null && STRUCTURED_DOB.indexOf(dobTier) >= 0) || mobTier === "1" || mobTier === "0.6";
+    if (bucket === "strong" && !structured) { bucket = "medium"; notes.push("Capped at Medium: no supporting DOB or mobile evidence."); }
+    if (bucket === "strong" && cov < 0.4) { bucket = "medium"; notes.push("Capped at Medium: coverage under 40%."); }
+    if (!live) notes.push("No fields to compare, so the pair is dropped.");
+    else if (conf < 1) notes.push("Confidence is below 1 because under 60% of the points could be compared.");
+
+    document.getElementById("out-score").innerHTML = total.toFixed(1) + "<small> / 100</small>";
+    var pill = document.getElementById("out-bucket");
+    pill.textContent = bucket === "strong" ? "high" : bucket;
+    pill.className = "pill b-" + bucket;
+    document.getElementById("out-score").style.color = "var(--" + (bucket === "drop" ? "ink" : bucket) + ")";
+    document.getElementById("out-cov").textContent = Math.round(cov * 100) + "%";
+    document.getElementById("out-conf").textContent = conf.toFixed(2);
+    document.getElementById("out-raw").textContent = raw.toFixed(1);
+    document.getElementById("out-note").textContent = notes.join(" ");
+  }
+
+  var form = document.getElementById("calc");
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  form.addEventListener("submit", function (e) { e.preventDefault(); });
+  update();
+})();
+</script>
+</body>
+</html>

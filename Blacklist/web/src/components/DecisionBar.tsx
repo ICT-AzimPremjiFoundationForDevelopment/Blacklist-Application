@@ -1,12 +1,20 @@
 import type { RecordDecision } from "../api/hooks";
+import { VERDICT_LABEL } from "../api/types";
 import type { Decision, PairDetail, Verdict } from "../api/types";
 import { formatWhen } from "./Layout";
 
-const VERDICTS: { value: Verdict; label: string; key: string }[] = [
-  { value: "match", label: "Match", key: "M" },
-  { value: "not_match", label: "Not a match", key: "N" },
-  { value: "unsure", label: "Unsure", key: "U" },
+/** Pass = the two people are not the same; Fail = they are. */
+const VERDICTS: { value: Verdict; key: string }[] = [
+  { value: "not_match", key: "P" },
+  { value: "match", key: "F" },
 ];
+
+/** Tag colour per verdict: Pass is green and Fail red, the reverse of the raw values. */
+const VERDICT_TAG: Record<Verdict, string> = {
+  not_match: "tag-match",
+  match: "tag-not_match",
+  unsure: "tag-unsure",
+};
 
 /**
  * Recording an outcome.
@@ -25,7 +33,7 @@ const VERDICTS: { value: Verdict; label: string; key: string }[] = [
  * worse than useless: with advance-on-record the reviewer has already moved
  * on by the time the outcome is confirmed, so the confirmation flashed on a
  * pair it did not describe, or never appeared at all. It lives in the queue
- * header instead, where it says which position was saved.
+ * header instead, where it names the applicant and match that was saved.
  */
 export default function DecisionBar({
   pair,
@@ -33,22 +41,24 @@ export default function DecisionBar({
   notes,
   onNotesChange,
   onDecide,
-  autoAdvance,
-  onAutoAdvanceChange,
+  active,
 }: {
   pair: PairDetail;
   record: RecordDecision;
   notes: string;
   onNotesChange: (value: string) => void;
   onDecide: (verdict: Verdict) => void;
-  autoAdvance: boolean;
-  onAutoAdvanceChange: (value: boolean) => void;
+  /** The match the P and F keys act on. */
+  active: boolean;
 }) {
   const saved = pair.decision;
   const notesChanged = (saved?.notes ?? "") !== notes;
 
   return (
-    <section className="decide" aria-label="Record an outcome">
+    <section
+      className={`decide${active ? " decide-active" : ""}`}
+      aria-label={`Record an outcome for the match with ${pair.blacklist_name}`}
+    >
       <div className="row">
         <div className="verdicts">
           {VERDICTS.map((option) => (
@@ -62,22 +72,11 @@ export default function DecisionBar({
               disabled={record.isPending}
               aria-pressed={saved?.verdict === option.value}
             >
-              {option.label}
-              <kbd>{option.key}</kbd>
+              {VERDICT_LABEL[option.value]}
+              {active && <kbd>{option.key}</kbd>}
             </button>
           ))}
         </div>
-
-        <div className="spacer" />
-
-        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-          <input
-            type="checkbox"
-            checked={autoAdvance}
-            onChange={(event) => onAutoAdvanceChange(event.target.checked)}
-          />
-          <span className="dim">Advance after recording</span>
-        </label>
       </div>
 
       <div style={{ marginTop: 10 }}>
@@ -100,7 +99,7 @@ export default function DecisionBar({
                 onClick={() => onDecide(saved.verdict)}
                 disabled={record.isPending}
               >
-                Record note against &ldquo;{saved.verdict}&rdquo;
+                Record note against &ldquo;{VERDICT_LABEL[saved.verdict]}&rdquo;
               </button>
             )}
           </div>
@@ -141,7 +140,9 @@ function HistoryRow({
 }) {
   return (
     <li>
-      <span className={`tag tag-${entry.verdict}`}>{entry.verdict}</span>
+      <span className={`tag ${VERDICT_TAG[entry.verdict]}`}>
+        {VERDICT_LABEL[entry.verdict]}
+      </span>
       <span className={current ? "" : "faint"}>{entry.reviewer}</span>
       <span className="faint mono">{formatWhen(entry.decided_at)}</span>
       {entry.notes && <span className="dim">&ldquo;{entry.notes}&rdquo;</span>}
