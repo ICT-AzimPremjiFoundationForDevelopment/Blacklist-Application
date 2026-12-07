@@ -17,6 +17,7 @@ import {
   Meter,
   Tag,
 } from "../components/Layout";
+import DateCheckNotice from "../components/DateCheckNotice";
 
 const STATE_LABEL: Record<Job["state"], string> = {
   queued: "Waiting",
@@ -255,6 +256,8 @@ export default function AdmissionFiles() {
             </tbody>
           </table>
         </div>
+
+        {current && <DateCheckNotice check={current.date_check} />}
 
         {files.data && !files.data.length && (
           <p className="empty">Nothing uploaded yet.</p>

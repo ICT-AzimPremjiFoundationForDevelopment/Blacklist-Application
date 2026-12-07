@@ -599,6 +599,7 @@ const FILES: UploadedFile[] = [
     uploaded_by_email: "owner@example.org",
     uploaded_at: "2026-09-29T09:14:00Z",
     is_active: true,
+    date_check: { column: "DOB", checked: 1180, blank: 4, year_only: 12, problems: [] },
   },
   {
     file_id: 2,
@@ -611,6 +612,17 @@ const FILES: UploadedFile[] = [
     uploaded_by_email: "admissions@example.org",
     uploaded_at: "2026-09-30T11:02:00Z",
     is_active: false,
+    // A file with date problems, so the upload warning can be seen in mock mode.
+    date_check: {
+      column: "Date of Birth",
+      checked: 1998,
+      blank: 6,
+      year_only: 0,
+      problems: [
+        { kind: "unreadable", count: 3, rows: [14, 88, 301] },
+        { kind: "future", count: 1, rows: [1022] },
+      ],
+    },
   },
 ];
 
@@ -844,6 +856,7 @@ export async function mockFetch(
       uploaded_at: new Date().toISOString(),
       // The only classified file, so active at once; it replaces the last one.
       is_active: true,
+      date_check: null,
     };
     for (let i = FILES.length - 1; i >= 0; i--) {
       if (FILES[i]!.kind === "blacklist") FILES.splice(i, 1);
@@ -902,6 +915,7 @@ export async function mockFetch(
       uploaded_by_email: store.session.email,
       uploaded_at: new Date().toISOString(),
       is_active: false,
+      date_check: null,
     };
     // One applicant file for the whole team: an upload replaces it.
     for (let i = FILES.length - 1; i >= 0; i--) {

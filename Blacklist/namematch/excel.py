@@ -183,7 +183,12 @@ def read_sheet(
     inverse = {col: field for field, col in mapping.items()}
 
     rows: list[dict] = []
-    for position, (_, series) in enumerate(frame.iterrows(), start=2):
+    # The frame keeps pandas' original index through dropna, so index + 2
+    # (header row, 1-based) is the row number Excel shows -- even when blank
+    # rows were dropped above it. Counting positions instead shifted every
+    # row after a blank one, and the date check names rows for people to fix.
+    for index, series in frame.iterrows():
+        position = int(index) + 2
         row: dict = {}
         for col, value in series.items():
             if pd.isna(value):

@@ -42,6 +42,27 @@ export interface UploadedFile {
   uploaded_by_email: string;
   uploaded_at: string;
   is_active: boolean;
+  /** Null for a file uploaded before the check existed, or unreadable. */
+  date_check: DateCheck | null;
+}
+
+/**
+ * The upload's date-of-birth check. A warning only: the file is accepted
+ * either way. Rows are the numbers Excel shows; no cell contents are sent.
+ */
+export interface DateCheck {
+  /** The header read as date of birth, or null when none was found. */
+  column: string | null;
+  /** Non-blank date cells. */
+  checked: number;
+  blank: number;
+  year_only: number;
+  problems: {
+    kind: "unreadable" | "future" | "too_early";
+    count: number;
+    /** The first few row numbers; `count` may be larger. */
+    rows: number[];
+  }[];
 }
 
 /** The classified-list version runs score against. Never its name or rows. */

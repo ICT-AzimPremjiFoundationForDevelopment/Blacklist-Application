@@ -218,21 +218,27 @@ class DobPart:
         return out
 
 
+# Both teams are told to enter dates as dd-mm-yyyy, so a numeric date is read
+# day-first and nothing else. There is deliberately no month-first fallback:
+# with one, "05/13/1990" was quietly read as 13 May while "05/03/1990" was
+# read as 5 March, so one US-format file came out half right with no sign of
+# it. Such a date is now unreadable and the upload's date check reports it.
+# Two-digit years are out too: "%y" puts 05-03-60 in 2060.
+# What stays besides dd-mm-yyyy cannot be misread: ISO year-first (also how
+# a stringified Excel date arrives) and a named month.
 _DATE_FORMATS = (
-    "%Y-%m-%d", "%Y/%m/%d",
     "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y",
-    "%d-%m-%y", "%d/%m/%y",
+    "%Y-%m-%d", "%Y/%m/%d",
     "%d-%b-%Y", "%d %b %Y", "%d-%B-%Y", "%d %B %Y",
-    "%b %d %Y", "%B %d %Y",
-    "%m/%d/%Y",
 )
 
 _YEAR_RE = re.compile(r"^(19|20)\d{2}$")
 
 
 def normalise_dob(raw, cfg: MatchConfig | None = None) -> DobPart:
-    """Parse a DOB from an Excel date, a datetime, or one of the many string
-    formats Indian datasets use. Day-first is assumed before month-first.
+    """Parse a DOB from an Excel date, a datetime, or a day-first string
+    (dd-mm-yyyy and its / and . variants), an ISO date or a named month.
+    Anything else is `parse_failed`; it is never guessed month-first.
     """
     if raw is None:
         return DobPart(raw="")

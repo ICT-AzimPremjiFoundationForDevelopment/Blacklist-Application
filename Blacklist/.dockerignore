@@ -2,6 +2,9 @@
 # None of it belongs in an image.
 Blacklist/
 New Admissions/
+Admission List/
+Classified List/
+archive-*/
 Results/
 var/
 *.xlsx

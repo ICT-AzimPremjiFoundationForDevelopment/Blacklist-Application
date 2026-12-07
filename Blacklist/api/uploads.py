@@ -6,6 +6,7 @@ database, so a rejected upload leaves nothing behind.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,6 +88,79 @@ def _check_admission_ids(path: Path) -> None:
         raise HTTPException(HTTP_422_UNPROCESSABLE, str(error)) from error
 
 
+# Enough row numbers to find and fix a handful of bad cells; past that the
+# count says the file needs fixing as a whole.
+DATE_CHECK_MAX_ROWS = 20
+# Earliest year accepted as a real date of birth.
+DATE_CHECK_EARLIEST_YEAR = 1900
+
+
+def check_dates(path: Path, kind: FileKind) -> dict | None:
+    """Report date-of-birth cells the matcher cannot use, for the uploader to
+    fix. A warning only: the upload goes ahead either way, and a bad date
+    costs that row its date evidence in matching rather than stopping a run.
+
+    Rows are named by the number Excel shows, never by the cell's contents,
+    so the report carries no personal data.
+
+    Returns None when the sheet cannot be read into columns at all -- that
+    is reported elsewhere (the admission-id check, or the run itself), and a
+    date report on top would only repeat it.
+    """
+    from namematch import excel
+    from namematch.clock import now
+    from namematch.normalise import normalise_dob
+
+    try:
+        rows, mapping = excel.read_sheet(path, listing=kind is FileKind.BLACKLIST)
+    except Exception:  # noqa: BLE001 -- a report must never fail the upload
+        return None
+
+    column = mapping.get("dob")
+    if column is None:
+        return {
+            "column": None,
+            "checked": 0,
+            "blank": len(rows),
+            "year_only": 0,
+            "problems": [],
+        }
+
+    today = now().date()
+    found: dict[str, list[int]] = {"unreadable": [], "future": [], "too_early": []}
+    checked = blank = year_only = 0
+    for row in rows:
+        part = normalise_dob(row.get("dob"))
+        if part.date is None and part.year is None and not part.parse_failed:
+            blank += 1
+            continue
+        checked += 1
+        source_row = row["_source_row"]
+        if part.parse_failed:
+            # Includes "a year was found in it somewhere": still not a date
+            # in the agreed format, and the person who typed it should know.
+            found["unreadable"].append(source_row)
+            continue
+        if part.year_only:
+            year_only += 1
+        if (part.date and part.date > today) or (part.year and part.year > today.year):
+            found["future"].append(source_row)
+        elif part.year and part.year < DATE_CHECK_EARLIEST_YEAR:
+            found["too_early"].append(source_row)
+
+    return {
+        "column": str(column),
+        "checked": checked,
+        "blank": blank,
+        "year_only": year_only,
+        "problems": [
+            {"kind": kind_, "count": len(rows_), "rows": rows_[:DATE_CHECK_MAX_ROWS]}
+            for kind_, rows_ in found.items()
+            if rows_
+        ],
+    }
+
+
 def save_upload(
     db: DbSession,
     storage: Storage,
@@ -134,6 +208,8 @@ def save_upload(
         inspected = _inspect_workbook(staged)
         if kind is FileKind.ADMISSION:
             _check_admission_ids(staged)
+        date_check = check_dates(staged, kind)
+        date_check_json = json.dumps(date_check) if date_check is not None else None
 
         with staged.open("rb") as handle:
             stored = storage.put(kind.value, handle)
@@ -143,6 +219,9 @@ def save_upload(
         # Content-addressed keys mean a re-upload of identical bytes is the
         # same object. Returning the existing row keeps storage and the audit
         # trail honest instead of creating a second id for one file.
+        # Same bytes, same report -- but a row from before the date check
+        # existed has none, and gets one now.
+        existing.date_check_json = date_check_json
         return existing
     if existing is not None:
         # The same bytes were uploaded once and then deleted. stored_key is
@@ -155,6 +234,7 @@ def save_upload(
         existing.uploaded_at = utcnow()
         existing.is_active = False
         existing.deleted_at = None
+        existing.date_check_json = date_check_json
         db.flush()
         return existing
 
@@ -170,6 +250,7 @@ def save_upload(
         uploaded_by_email=principal.email,
         uploaded_at=utcnow(),
         is_active=False,
+        date_check_json=date_check_json,
     )
     db.add(row)
     db.flush()

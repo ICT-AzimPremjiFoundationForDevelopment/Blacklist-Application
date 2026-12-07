@@ -19,6 +19,8 @@ The two role boundaries this module enforces:
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select, update
@@ -49,6 +51,7 @@ def _as_json(row: UploadedFile) -> dict:
         "uploaded_by_email": row.uploaded_by_email,
         "uploaded_at": row.uploaded_at,
         "is_active": row.is_active,
+        "date_check": json.loads(row.date_check_json) if row.date_check_json else None,
     }
 
 

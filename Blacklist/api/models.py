@@ -156,6 +156,10 @@ class UploadedFile(Base):
     # otherwise they could fish by re-running against older versions.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     deleted_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime())
+    # The upload's date-of-birth check (api/uploads.py:check_dates), as JSON:
+    # counts and Excel row numbers only, never cell contents. Null for a file
+    # uploaded before the check existed or whose columns could not be read.
+    date_check_json: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         CheckConstraint("kind IN ('blacklist','admission')", name="ck_uploaded_files_kind"),

@@ -189,10 +189,11 @@ export default function QueueRail({
         const decided = group.pairs.filter((p) => isDecided(p.verdict)).length;
         const many = group.pairs.length > 1;
         const score = bestScore(group);
+        const partial = outcome !== "pending" && !!best && !isComplete(group);
 
         let second: string;
         if (!best) second = NO_MATCH_LABEL;
-        else if (many) second = `${group.pairs.length} matches · ${decided} decided`;
+        else if (many) second = `${group.pairs.length} matches · ${decided} of ${group.pairs.length} decided`;
         else second = best.blacklist_name;
 
         return (
@@ -261,9 +262,24 @@ export default function QueueRail({
               {score === null ? "" : score.toFixed(1)}
             </span>
             <span
-              className={`verdict-mark${OUTCOME_CLASS[outcome]}`}
+              // A Fail (or Proceed as per policy) settles the outcome before
+              // every match is decided, but the applicant is not reviewed
+              // until they all are -- the sort and the progress count say so.
+              // A solid mark would read as done, so an open one is outlined.
+              className={`verdict-mark${OUTCOME_CLASS[outcome]}${
+                partial ? " partial" : ""
+              }`}
               aria-label={
-                outcome === "pending" ? "not yet decided" : APPLICANT_OUTCOME_LABEL[outcome]
+                outcome === "pending"
+                  ? "not yet decided"
+                  : partial
+                    ? `${APPLICANT_OUTCOME_LABEL[outcome]} so far, ${decided} of ${group.pairs.length} matches decided`
+                    : APPLICANT_OUTCOME_LABEL[outcome]
+              }
+              title={
+                partial
+                  ? `${APPLICANT_OUTCOME_LABEL[outcome]} so far. ${group.pairs.length - decided} more to decide.`
+                  : undefined
               }
             >
               {OUTCOME_GLYPH[outcome]}

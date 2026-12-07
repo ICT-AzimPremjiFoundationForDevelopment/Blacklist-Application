@@ -13,6 +13,7 @@ import {
   formatWhen,
   Tag,
 } from "../components/Layout";
+import DateCheckNotice from "../components/DateCheckNotice";
 
 /**
  * Blacklist Owner only. The Admission Team has no endpoint here at all.
@@ -148,6 +149,8 @@ export default function BlacklistFiles() {
             </tbody>
           </table>
         </div>
+
+        {current && <DateCheckNotice check={current.date_check} />}
 
         {files.data && !files.data.length && (
           <p className="empty">
