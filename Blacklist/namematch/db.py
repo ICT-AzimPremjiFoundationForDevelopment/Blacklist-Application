@@ -43,7 +43,8 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection, Engine, RowMapping
 from sqlalchemy.pool import NullPool
 
-from .normalise import LISTING_KEYS, Record
+from . import clock
+from .normalise import LISTING_KEYS, PROFILE_KEYS, Record
 from .scoring import PairScore, TokenWeights
 
 # ---------------------------------------------------------------------------
@@ -111,6 +112,9 @@ t_records = Table(
     Column("list_type", Text),
     # Classified-list side only: the listing details (normalise.LISTING_FIELDS).
     *(Column(key, Text) for key in LISTING_KEYS),
+    # Classified-list side only: more about the student (normalise.PROFILE_FIELDS).
+    # Stored for later use; nothing reads them yet.
+    *(Column(key, Text) for key in PROFILE_KEYS),
     CheckConstraint("side IN ('list', 'new')", name="ck_records_side"),
     Index("ix_records_run_side", "run_id", "side"),
     Index("ix_records_identity", "identity_hash"),
@@ -164,7 +168,9 @@ t_pairs = Table(
 Index("ix_pairs_key", t_pairs.c.pair_key)
 Index("ix_pairs_bucket", t_pairs.c.run_id, t_pairs.c.bucket, t_pairs.c.total.desc())
 
-_VERDICTS = "verdict IN ('match', 'not_match', 'unsure')"
+# match = Fail, not_match = Pass, policy = Proceed as per policy (a match, decided
+# outside the application), unsure = only in older outcomes.
+_VERDICTS = "verdict IN ('match', 'not_match', 'unsure', 'policy')"
 
 t_decisions = Table(
     "decisions",
@@ -226,7 +232,7 @@ ENGINE_TABLES = tuple(metadata.tables)
 
 # Columns added after the first databases were made. CREATE TABLE leaves an
 # existing table as it was, so an older SQLite file gets these added. Records
-# added before the Black / Blue split read as Black; runs from before
+# added before the Black / Grey split read as Black; runs from before
 # carry-over have no scored_against, so nothing they scored is carried over --
 # it is scored again, which is the safe direction.
 _LATER_COLUMNS = (
@@ -234,6 +240,7 @@ _LATER_COLUMNS = (
     ("runs", "scored_count"),
     ("runs", "scored_against"),
     *(("records", key) for key in LISTING_KEYS),
+    *(("records", key) for key in PROFILE_KEYS),
 )
 
 
@@ -250,6 +257,9 @@ def ensure_schema(conn: Connection) -> None:
             kind = "INTEGER" if column.endswith("_count") else "TEXT"
             conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))
             inspector.clear_cache()
+    # The Greylist was called the Bluelist, and records stored then say "blue".
+    # Renamed in place, once: afterwards nothing matches.
+    conn.execute(text("UPDATE records SET list_type = 'grey' WHERE list_type = 'blue'"))
     # Decisions made before history existed get one entry each, once, so "the
     # latest history row is the current outcome" holds for every pair.
     conn.execute(
@@ -399,7 +409,8 @@ def _upsert(conn: Connection, table: Table, values: list[dict], keys: tuple[str,
 
 
 def _now() -> str:
-    return _dt.datetime.now().isoformat(timespec="seconds")
+    # In the display zone (IST) with its offset, whatever the machine's zone.
+    return clock.now_text()
 
 
 # ---------------------------------------------------------------------------
@@ -467,6 +478,7 @@ def _record_values(run_id: int, rec: Record) -> dict:
         "extra_json": json.dumps(rec.extra, default=str),
         "list_type": rec.list_type,
         **{key: rec.listing.get(key) for key in LISTING_KEYS},
+        **{key: rec.profile.get(key) for key in PROFILE_KEYS},
     }
 
 
@@ -724,6 +736,54 @@ def decided_pairs_of(conn: Connection, record_ids: list[int]) -> list[RowMapping
     )
 
 
+_LIST_COLUMNS = """l.source_key AS list_key, l.identity_hash AS list_identity,
+                  COALESCE(l.list_type, 'black') AS list_type,
+                  l.raw_name AS list_name, l.raw_father AS list_father,
+                  l.raw_mother AS list_mother, l.raw_dob AS list_dob,
+                  l.raw_mobile AS list_mobile"""
+
+
+def decided_pairs_by_entry(
+    conn: Connection, run_ids, admission_id: str | None = None
+) -> list[RowMapping]:
+    """Every decided pair of these runs whose applicant has an admission ID
+    and whose classified record has a classified ID, oldest run first: the
+    versions of each (applicant, classified entry) a reviewer has judged.
+    Pairs without both IDs cannot be followed from one version to the next.
+    With `admission_id`, only that applicant's."""
+    run_ids = list(run_ids) or [-1]
+    only = "AND n.source_key = :admission_id" if admission_id else ""
+    return rows(
+        conn,
+        f"""SELECT p.pair_key, p.run_id, p.pair_id, p.bucket, p.total,
+                   n.source_key AS new_key, {_LIST_COLUMNS}
+            FROM pairs p
+            JOIN records n ON n.record_id = p.new_record_id
+            JOIN records l ON l.record_id = p.list_record_id
+            JOIN decisions d ON d.pair_key = p.pair_key
+            WHERE p.run_id IN :run_ids
+              AND n.source_key IS NOT NULL AND n.source_key != ''
+              AND l.source_key IS NOT NULL AND l.source_key != ''
+              {only}
+            ORDER BY p.run_id, p.pair_id""",
+        {"run_ids": run_ids, "admission_id": admission_id},
+        ("run_ids",),
+    )
+
+
+def list_entries_of_run(conn: Connection, run_id: int) -> dict[str, RowMapping]:
+    """The classified list one run screened against: classified ID -> record."""
+    found = rows(
+        conn,
+        f"""SELECT {_LIST_COLUMNS}
+            FROM records l
+            WHERE l.side = 'list' AND l.run_id = :run_id
+              AND l.source_key IS NOT NULL AND l.source_key != ''""",
+        {"run_id": run_id},
+    )
+    return {r["list_key"]: r for r in found}
+
+
 def list_identities_of(conn: Connection, record_id: int) -> set[str]:
     """Identities of the classified records this applicant record was paired with."""
     return {
@@ -796,6 +856,26 @@ def review_rows(
     )
 
 
+def other_fails(conn: Connection, new_record_id: int, key: str) -> list[RowMapping]:
+    """The applicant record's other reviewable matches whose current outcome
+    says they are that person -- a Fail ("match") or Proceed as per policy
+    ("policy"): the classified entries this applicant has already been found
+    to be. Best first, each entry once."""
+    return rows(
+        conn,
+        """SELECT DISTINCT p.pair_key, p.rank, d.verdict, l.raw_name AS list_name,
+                  l.source_key AS list_key
+           FROM pairs p
+           JOIN decisions d ON d.pair_key = p.pair_key
+           JOIN records l ON l.record_id = p.list_record_id
+           WHERE p.new_record_id = :record_id AND p.pair_key != :key
+             AND p.bucket IN :buckets AND d.verdict IN ('match', 'policy')
+           ORDER BY p.rank, p.pair_key""",
+        {"record_id": new_record_id, "key": key, "buckets": list(REVIEW_BUCKETS)},
+        ("buckets",),
+    )
+
+
 def unmatched_rows(conn: Connection, run_id: int) -> list[RowMapping]:
     """New records in a run with no reviewable pair: nothing on the
     classified list came close, so there is nothing to review. In file order."""
@@ -853,10 +933,30 @@ def decision_history(conn: Connection, key: str, since: int = 0) -> list[RowMapp
     """
     return rows(
         conn,
-        """SELECT verdict, reviewer, reviewer_email, decided_at, notes, run_id, source
+        """SELECT history_id, verdict, reviewer, reviewer_email, decided_at, notes,
+                  run_id, source
            FROM decision_history WHERE pair_key = :key AND history_id > :since
            ORDER BY history_id DESC""",
         {"key": key, "since": since},
+    )
+
+
+def current_verdict(conn: Connection, key: str) -> str | None:
+    """The pair's current outcome, read now rather than from an earlier query."""
+    return scalar(conn, "SELECT verdict FROM decisions WHERE pair_key = :key", {"key": key})
+
+
+def lock_applicant(conn: Connection, new_record_id: int) -> None:
+    """Hold the applicant's record until this transaction commits.
+
+    Two reviewers saving decisions on the same applicant at the same moment
+    are taken one after the other: the second then sees the first's outcome
+    when it checks for a clash, or for a second Fail. A no-op write rather than
+    SELECT ... FOR UPDATE, because SQLite has no such clause: there it takes
+    the database's write lock, on Postgres the row's."""
+    conn.execute(
+        text("UPDATE records SET record_id = record_id WHERE record_id = :id"),
+        {"id": new_record_id},
     )
 
 
@@ -904,6 +1004,7 @@ def record_decision(
     reviewer_email: str | None = None,
     source: str | None = None,
     since: int = 0,
+    always_write: bool = False,
 ) -> tuple[dict, bool]:
     """Record an outcome: the current one in `decisions`, and appended to history.
 
@@ -914,6 +1015,10 @@ def record_decision(
 
     `since` is the current review cycle's history floor: an outcome from an
     earlier cycle is not "the current outcome", so repeating it is recorded.
+
+    `always_write` records even an exact repeat: a reviewer confirming an
+    outcome again because the classified entry behind it changed is a new
+    decision, and must be on record as one.
 
     Does not commit. The caller does, so an outcome and whatever must travel
     with it (the API's audit row) land together or not at all.
@@ -929,7 +1034,8 @@ def record_decision(
         )
     )
     if (
-        latest is not None
+        not always_write
+        and latest is not None
         and same_reviewer
         and latest["verdict"] == verdict
         and (latest["notes"] or None) == (notes or None)

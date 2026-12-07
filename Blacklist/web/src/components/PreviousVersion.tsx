@@ -15,6 +15,7 @@ const FIELD_LABEL: Record<FieldCompare["field"], string> = {
 const VERDICT_TAG: Record<PriorOutcome["verdict"], string> = {
   not_match: "tag-match",
   match: "tag-not_match",
+  policy: "tag-policy",
   unsure: "tag-unsure",
 };
 
@@ -28,7 +29,7 @@ function Outcome({ entry, withName }: { entry: PriorOutcome; withName: boolean }
           <span className="faint">({LIST_TYPE_LABEL[entry.list_type]})</span>
         </span>
       )}
-      <span className="faint">{entry.reviewer}</span>
+      <span className="faint">{entry.reviewer || "Unknown reviewer"}</span>
       <span className="faint mono">{formatWhen(entry.decided_at)}</span>
       {entry.notes && <span className="dim">&ldquo;{entry.notes}&rdquo;</span>}
     </li>

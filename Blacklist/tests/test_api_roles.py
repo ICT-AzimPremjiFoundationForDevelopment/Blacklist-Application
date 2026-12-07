@@ -167,7 +167,7 @@ def test_the_classified_file_cannot_be_replaced_while_a_run_is_scoring(client):
     login(client, OWNER)
     response = upload(client, BL, blacklist_bytes(4), "v2.xlsx")
     assert response.status_code == 409
-    assert "still scoring" in response.text
+    assert "screening is still in progress" in response.text
     assert [row["file_id"] for row in client.get(BL).json()] == [current]
 
 
@@ -302,7 +302,7 @@ def test_deleting_the_active_blacklist_leaves_none_active(client):
     admission = upload(client, ADM, admission_bytes(), "new.xlsx").json()["file_id"]
     response = client.post("/api/runs", json={"admission_file_id": admission})
     assert response.status_code == 409
-    assert "no blacklist version is active" in response.text
+    assert "No classified list is available" in response.text
 
 
 def test_neither_role_can_delete_the_others_files(client):

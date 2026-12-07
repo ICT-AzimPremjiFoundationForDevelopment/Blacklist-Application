@@ -66,6 +66,8 @@ export interface Job {
   progress_total: number;
   error: string | null;
   created_at: string;
+  /** Who started the run: their name, else their email. Null if unknown. */
+  created_by_name: string | null;
   started_at: string | null;
   finished_at: string | null;
 }
@@ -101,7 +103,7 @@ export interface FilePreview {
 // Review
 // ===========================================================================
 
-export type Verdict = "match" | "not_match" | "unsure";
+export type Verdict = "match" | "not_match" | "unsure" | "policy";
 
 /**
  * What reviewers see for each stored verdict. The stored values are unchanged
@@ -113,19 +115,52 @@ export const VERDICT_LABEL: Record<Verdict, string> = {
   not_match: "Pass",
   match: "Fail",
   unsure: "Unsure",
+  policy: "Proceed as per policy",
 };
+
+/**
+ * Outcomes that say the applicant IS the classified entry: Fail, and Proceed
+ * as per policy -- a match whose decision is taken outside this application.
+ */
+export function isMatchVerdict(v: Verdict | null | undefined): boolean {
+  return v === "match" || v === "policy";
+}
+
+/**
+ * The outcomes a reviewer may choose for a match. Proceed as per policy is for
+ * Greylist matches only; a Blacklist match is a Pass or a Fail. The server
+ * holds the same rule (api/routes/review.py).
+ */
+export function allowedVerdicts(listType: ListType): Verdict[] {
+  return listType === "grey" ? ["not_match", "match", "policy"] : ["not_match", "match"];
+}
+
+/**
+ * Whether choosing `verdict` needs a note. Blacklist: Pass. Greylist: Pass or
+ * Proceed as per policy. Fail never does (a second match for one applicant
+ * has its own rule). Bulk Pass on Low matches is exempt. Same rule as the server.
+ */
+export function noteRequired(listType: ListType, verdict: Verdict): boolean {
+  if (verdict === "not_match") return true;
+  return listType === "grey" && verdict === "policy";
+}
+
+/** A Pass, Fail or Proceed as per policy: the match has its outcome. */
+export function isDecided(v: Verdict | null | undefined): boolean {
+  return v === "match" || v === "not_match" || v === "policy";
+}
 
 export type Bucket = "strong" | "medium" | "low";
 
 /** What reviewers see. The stored value stays `strong` for the API, database and workbook. */
 export const BUCKET_LABEL: Record<Bucket, string> = { strong: "high", medium: "medium", low: "low" };
 
-/** The classified list splits into a Black list and a Blue list. A record with no label is Black. */
-export type ListType = "black" | "blue";
+/** The classified list splits into a Black list and a Grey list. A record with no label is Black. */
+export type ListType = "black" | "grey";
 
 export const LIST_TYPE_LABEL: Record<ListType, string> = {
   black: "Match with Blacklisted student",
-  blue: "Match with Bluelisted student",
+  grey: "Match with Greylisted student",
 };
 
 /** One recorded outcome. Never mutated: a change appends a new one. */
@@ -173,6 +208,8 @@ export interface PairSummary {
   verdict: Verdict | null;
   /** Queue only: what the latest scoring did to this applicant. */
   change?: ApplicantChange | null;
+  /** Queue only: the classified entry changed after a decision on it. */
+  classified_change?: ClassifiedChangeSummary | null;
 }
 
 /**
@@ -207,6 +244,11 @@ export const LISTING_LABEL: Record<keyof ListingDetails, string> = {
 
 export interface PairDetail extends PairSummary {
   coverage: number;
+  /**
+   * What every field's points were multiplied by: 1 normally, less when too
+   * little information could be compared. Null from runs that predate it.
+   */
+  confidence: number | null;
   rank: number;
   fields: FieldCompare[];
   contradictions: string[];
@@ -219,10 +261,66 @@ export interface PairDetail extends PairSummary {
   listing: ListingDetails;
   /** Current outcome. */
   decision: Decision | null;
+  /**
+   * Which outcome this screen shows (0: none yet). Sent back when deciding,
+   * so a colleague's decision made since is caught rather than replaced.
+   */
+  decision_version: number;
   /** Superseded outcomes, newest first. Kept, never erased. */
   history: Decision[];
   /** Earlier versions of this applicant, when their data has changed since. */
   previous: PreviousVersion | null;
+  /** The classified entry changed after a decision on its earlier version. */
+  classified_change?: ClassifiedChange | null;
+}
+
+/** "Blacklist" or "Greylist": a list's name, for sentences. */
+export const LIST_TYPE_NAME: Record<ListType, string> = { black: "Blacklist", grey: "Greylist" };
+
+/** One comparison field on a classified entry, before and after a change. */
+export interface FieldChange {
+  field: FieldCompare["field"];
+  before: string | null;
+  after: string | null;
+}
+
+/** What kind of change: comparison fields, a move between lists, or both. */
+export type ClassifiedChangeKind = "fields" | "list" | "both";
+
+/** Queue only: the classified entry behind this match changed after a decision. */
+export interface ClassifiedChangeSummary {
+  kind: ClassifiedChangeKind;
+  /** True until someone decides this match again, after the change. */
+  needs_recheck: boolean;
+}
+
+/** The classified entry behind a match changed after a decision on its earlier version. */
+export interface ClassifiedChange extends ClassifiedChangeSummary {
+  fields: FieldChange[];
+  list_type_before: ListType;
+  list_type_after: ListType;
+  /** The decision made against the earlier version of the entry. */
+  earlier: Decision;
+  /** The screening that brought the change in. */
+  changed_in_run: number;
+}
+
+/**
+ * An earlier decision whose classified entry was removed, or changed so that
+ * it no longer matches the applicant. Nothing is left to decide.
+ */
+export interface ClassifiedLost {
+  /** The applicant's admission ID. */
+  applicant_key: string;
+  blacklist_key: string;
+  blacklist_name: string;
+  /** The list the entry was on when it was decided. */
+  list_type: ListType;
+  reason: "removed" | "no_longer_matches";
+  /** For no_longer_matches: what changed on the entry. */
+  fields: FieldChange[];
+  list_type_after: ListType | null;
+  earlier: Decision;
 }
 
 /** An outcome recorded against an earlier version of the applicant. */
@@ -317,4 +415,6 @@ export interface ReviewQueue {
   pairs: PairSummary[];
   /** Applicants with no match. Not counted in `total`: there is nothing to review. */
   unmatched: UnmatchedApplicant[];
+  /** Earlier decisions whose classified entry was removed or no longer matches. */
+  classified_lost?: ClassifiedLost[];
 }

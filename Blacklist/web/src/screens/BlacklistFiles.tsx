@@ -66,9 +66,9 @@ export default function BlacklistFiles() {
           <div className="card-body replace-confirm">
             <span>
               Replace <strong>{current.original_name}</strong> with{" "}
-              <strong>{replacing.name}</strong>? The new file is used for every
-              applicant list scored from now on, and the Admission Team is told
-              it changed.
+              <strong>{replacing.name}</strong>? All screening from now on will
+              use the new file. The Admission Team will be told that the list has
+              changed.
             </span>
             <span className="row" style={{ gap: 6 }}>
               <button
@@ -132,7 +132,7 @@ export default function BlacklistFiles() {
                       </button>
                       <DeleteButton
                         // It is the only file, so deleting it leaves none.
-                        prompt="Delete the classified file? Applicant lists cannot be scored until a new one is uploaded."
+                        prompt="Delete the classified file? Screening cannot start until a new one is uploaded."
                         onDelete={() =>
                           remove.mutate(file.file_id, {
                             onSuccess: () =>
@@ -151,7 +151,7 @@ export default function BlacklistFiles() {
 
         {files.data && !files.data.length && (
           <p className="empty">
-            No classified file uploaded yet. Applicant lists cannot be scored until one is.
+            No classified file uploaded yet. Screening cannot start until one is uploaded.
           </p>
         )}
         <ErrorNotice error={files.error} />

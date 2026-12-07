@@ -13,6 +13,9 @@
 
   --accent: #2f5bd7;
   --accent-soft: #e6ecfb;
+  /* Text on a filled accent button: white on the dark blue, near-black on
+     the dark theme's light blue (white on it is 2.5:1, too faint). */
+  --accent-text: #ffffff;
 
   --match: #1a7f4b;
   --match-soft: #e4f3ea;
@@ -20,6 +23,8 @@
   --no-match-soft: #fae9e5;
   --unsure: #8a6400;
   --unsure-soft: #fdf2d8;
+  --policy: #6b3fa0;
+  --policy-soft: #f1eafa;
 
   --strong: #b0341f;
   --medium: #8a6400;
@@ -28,44 +33,80 @@
   /* Which classified list a match came from. */
   --list-black: #1b1f24;
   --list-black-soft: #e9ebee;
-  --list-blue: #1d5fb8;
-  --list-blue-soft: #e3eefc;
+  /* The Greylist keeps the blue it had as the Bluelist: a grey would be
+     hard to tell from the Blacklist's near-black and its grey tint. */
+  --list-grey: #1d5fb8;
+  --list-grey-soft: #e3eefc;
+
+  /* A strong alert: the Blacklist banner. White text on it in both themes. */
+  --alert: #b42318;
+  --alert-text: #ffffff;
+  /* A field that agrees exactly with the classified entry. Alert red, the
+     Blacklist banner's colour: agreement is evidence the applicant IS the
+     listed person, so it must read as a warning, never a reassuring green. */
+  --exact: #b42318;
+  --exact-soft: #fde4e1;
+
+  /* Type scale. The app name is the largest text on every page. */
+  --fs-brand: 20px;
+  --fs-h1: 17px;
+  --fs-h2: 15px;
+  --fs-h3: 13px;
+  --fs-body: 14px;
+  --fs-small: 12.5px;
+  --fs-micro: 11.5px;
+
+  --topbar-h: 48px;
 
   --radius: 6px;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #15181c;
-    --surface: #1d2126;
-    --surface-2: #24292f;
-    --border: #333a42;
-    --border-strong: #475059;
-    --text: #e7eaee;
-    --text-dim: #a2abb5;
-    --text-faint: #717b85;
+/* Dark theme. index.html sets data-theme on <html> before the page paints:
+   from the light/dark toggle in the top bar (kept in this browser), or,
+   until someone uses it, from the computer's own setting. */
+:root {
+  /* Native controls -- date pickers, dropdown lists, scrollbars -- follow. */
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15181c;
+  --surface: #1d2126;
+  --surface-2: #24292f;
+  --border: #333a42;
+  --border-strong: #475059;
+  --text: #e7eaee;
+  --text-dim: #a2abb5;
+  --text-faint: #717b85;
 
-    --accent: #7ba0ff;
-    --accent-soft: #1e2a47;
+  --accent: #7ba0ff;
+  --accent-soft: #1e2a47;
+  --accent-text: #0d1526;
 
-    --match: #5cc98b;
-    --match-soft: #16301f;
-    --no-match: #f0836e;
-    --no-match-soft: #371a14;
-    --unsure: #e0b44c;
-    --unsure-soft: #2f2611;
+  --match: #5cc98b;
+  --match-soft: #16301f;
+  --no-match: #f0836e;
+  --no-match-soft: #371a14;
+  --unsure: #e0b44c;
+  --unsure-soft: #2f2611;
+  --policy: #c3a3ef;
+  --policy-soft: #2a1f3a;
 
-    --strong: #f0836e;
-    --medium: #e0b44c;
-    --low: #a2abb5;
+  --strong: #f0836e;
+  --medium: #e0b44c;
+  --low: #a2abb5;
 
-    --list-black: #e7eaee;
-    --list-black-soft: #2c3138;
-    --list-blue: #8cbcff;
-    --list-blue-soft: #182a44;
-  }
+  --list-black: #e7eaee;
+  --list-black-soft: #2c3138;
+  --list-grey: #8cbcff;
+  --list-grey-soft: #182a44;
+
+  --alert: #c23a2b;
+  --alert-text: #ffffff;
+  --exact: #ff8a7a;
+  --exact-soft: #301410;
 }
 
 * {
@@ -77,7 +118,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -105,9 +146,9 @@ a {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 4px 20px;
   padding: 0 16px;
-  height: 52px;
+  min-height: var(--topbar-h);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -116,37 +157,82 @@ a {
   flex-wrap: wrap;
 }
 
+/* The app name: the largest text on the page, set apart from the tabs. */
 .brand {
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: var(--fs-brand);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
   white-space: nowrap;
+  padding-right: 20px;
+  border-right: 1px solid var(--border);
 }
 
+/* Tabs: full bar height, an underline on the active one. */
 .nav {
   display: flex;
   gap: 2px;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
+  align-self: stretch;
 }
 
 .nav a {
-  padding: 6px 11px;
-  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
   color: var(--text-dim);
   text-decoration: none;
   white-space: nowrap;
+  font-weight: 500;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
 .nav a:hover {
   background: var(--surface-2);
+  border-bottom-color: var(--border-strong);
   color: var(--text);
 }
 
+.nav a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .nav a.active {
-  background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 550;
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.nav a.active:hover {
+  background: var(--accent-soft);
+}
+
+/* Phone: name and account on the first line, the tabs on their own line
+   under them. Not sticky, since a wrapped bar would cover the page. */
+@media (max-width: 700px) {
+  .topbar {
+    position: static;
+    padding-top: 8px;
+  }
+  .brand {
+    --fs-brand: 18px;
+    border-right: none;
+    padding-right: 0;
+    flex: 1;
+  }
+  .nav {
+    order: 3;
+    flex-basis: 100%;
+    min-height: 40px;
+  }
+  .list-notice {
+    top: 0;
+  }
 }
 
 .whoami {
@@ -158,9 +244,84 @@ a {
   white-space: nowrap;
 }
 
+/* Light / dark toggle: a day sky with a sun that slides across to a night
+   sky with a moon. Its own colours, the same in both themes, because it
+   pictures the theme rather than sitting in it. */
+.theme-toggle {
+  position: relative;
+  flex: none;
+  width: 54px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgb(0 0 0 / 0.12);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #7cc4ff 0%, #b9e0ff 100%);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.18);
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.35s ease, border-color 0.35s ease;
+}
+.theme-toggle.is-dark {
+  border-color: rgb(255 255 255 / 0.14);
+  background: linear-gradient(135deg, #0b1230 0%, #283a6e 100%);
+}
+/* A few stars, faded in at night. */
+.theme-toggle-stars {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background:
+    radial-gradient(1.2px 1.2px at 12px 8px, #fff 99%, transparent),
+    radial-gradient(1px 1px at 20px 18px, #fff 99%, transparent),
+    radial-gradient(1.4px 1.4px at 8px 19px, #fff 99%, transparent),
+    radial-gradient(1px 1px at 25px 10px, #fff 99%, transparent);
+  transition: opacity 0.35s ease;
+}
+.theme-toggle.is-dark .theme-toggle-stars {
+  opacity: 0.9;
+}
+.theme-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #f59e0b;
+  background: #fffbea;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3), 0 0 8px rgb(255 200 60 / 0.55);
+  transition: transform 0.35s cubic-bezier(0.4, 0.1, 0.2, 1.3), background 0.35s ease,
+    color 0.35s ease, box-shadow 0.35s ease;
+}
+.theme-toggle.is-dark .theme-toggle-knob {
+  transform: translateX(26px);
+  color: #c9d4ee;
+  background: #2b3556;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.5), 0 0 8px rgb(170 190 255 / 0.45);
+}
+.theme-toggle:hover .theme-toggle-knob {
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35), 0 0 12px rgb(255 200 60 / 0.8);
+}
+.theme-toggle.is-dark:hover .theme-toggle-knob {
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.55), 0 0 12px rgb(170 190 255 / 0.7);
+}
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle,
+  .theme-toggle-stars,
+  .theme-toggle-knob {
+    transition: none;
+  }
+}
+
 main {
   flex: 1;
-  padding: 20px 16px 48px;
+  padding: 14px 16px 40px;
   max-width: 1360px;
   width: 100%;
   margin: 0 auto;
@@ -175,7 +336,7 @@ main {
 }
 
 .card-head {
-  padding: 12px 14px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -189,21 +350,39 @@ main {
 }
 
 h1 {
-  font-size: 19px;
-  margin: 0 0 4px;
+  font-size: var(--fs-h1);
+  font-weight: 650;
+  line-height: 1.3;
+  margin: 0 0 2px;
   letter-spacing: -0.01em;
 }
 
 h2 {
-  font-size: 14px;
+  font-size: var(--fs-h2);
+  line-height: 1.35;
   margin: 0;
+  font-weight: 600;
+}
+
+h3 {
+  font-size: var(--fs-h3);
+  line-height: 1.4;
   font-weight: 600;
 }
 
 .lede {
   color: var(--text-dim);
-  margin: 0 0 18px;
+  margin: 0 0 12px;
   max-width: 68ch;
+}
+
+/* The heading row at the top of a screen. */
+.page-head {
+  margin-bottom: 10px;
+}
+
+.progress-card {
+  margin-bottom: 12px;
 }
 
 .btn {
@@ -227,7 +406,7 @@ h2 {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-text);
   font-weight: 550;
 }
 
@@ -238,7 +417,22 @@ h2 {
 
 .btn-sm {
   padding: 3px 9px;
-  font-size: 12.5px;
+  font-size: var(--fs-small);
+}
+
+/* A button that should not draw the eye: borderless until hovered. */
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.btn-quiet:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+  text-decoration: none;
 }
 
 .row {
@@ -326,6 +520,10 @@ tbody tr:last-child td {
 .tag-unsure {
   color: var(--unsure);
   background: var(--unsure-soft);
+}
+.tag-policy {
+  color: var(--policy);
+  background: var(--policy-soft);
 }
 .tag-flag {
   color: var(--text-dim);
@@ -417,7 +615,7 @@ tbody tr:last-child td {
 
 .rail {
   position: sticky;
-  top: calc(68px + var(--notice-h, 0px));
+  top: calc(var(--topbar-h) + 12px + var(--notice-h, 0px));
   overflow: hidden;
 }
 
@@ -480,6 +678,107 @@ tbody tr:last-child td {
   color: var(--unsure);
 }
 
+.change-classified {
+  background: var(--no-match-soft);
+  color: var(--no-match);
+}
+
+/* A classified entry changed after a decision on it: on the match, and for
+   earlier matches that are gone. Amber until decided again, then quiet. */
+.classified-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  border: 1px solid var(--unsure);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--unsure-soft);
+}
+.classified-alert.resolved {
+  border-color: var(--border);
+  border-left-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text-dim);
+}
+.matches .classified-alert,
+section > .classified-alert {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+.classified-alert p {
+  margin: 0;
+}
+.classified-alert-title {
+  font-size: var(--fs-h3);
+}
+
+/* A save refused because a colleague decided the match first. Red, like the
+   other warnings that something needs a decision now. */
+.clash-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  border: 1px solid var(--alert);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--no-match-soft);
+}
+.clash-alert p {
+  margin: 0;
+}
+.clash-title {
+  font-size: var(--fs-h3);
+}
+.clash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.classified-fields {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.classified-fields li {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--fs-small);
+}
+.classified-fields li > span:first-child {
+  min-width: 96px;
+  font-weight: 600;
+}
+.classified-earlier {
+  font-size: var(--fs-small);
+}
+.classified-next {
+  font-weight: 600;
+}
+.classified-lost + .classified-lost {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.classified-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  border-color: var(--unsure);
+  background: var(--unsure-soft);
+  color: var(--text);
+}
+
 .latest-chip .change-tag {
   margin-left: 0;
 }
@@ -489,24 +788,100 @@ tbody tr:last-child td {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 0 0 16px;
+  margin: 0 0 12px;
+  padding-top: 7px;
+  padding-bottom: 7px;
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text);
 }
 
+/* Collapsed by default. The closed summary is drawn as a clickable bar --
+   tinted, bordered, with a chevron button -- so it reads as something that
+   opens, not as a heading. */
 .listing-details {
   border-top: 1px solid var(--border);
-  padding: 14px 16px 16px;
+  padding: 10px 14px;
+}
+
+.listing-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  user-select: none;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+
+.listing-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The chevron, in a round button at the right end of the bar. */
+.listing-details > summary::after {
+  content: "";
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  /* A down chevron, drawn with two gradients so it takes currentColor. */
+  background-image:
+    linear-gradient(45deg, transparent 46%, currentColor 46%, currentColor 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 46%, currentColor 46%, currentColor 58%, transparent 58%);
+  background-size: 7px 7px, 7px 7px;
+  background-position: 7px 10px, 12px 10px;
+  background-repeat: no-repeat;
+  color: var(--text-dim);
+  transition: transform 0.15s, color 0.12s, border-color 0.12s;
+}
+
+.listing-details > summary:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.listing-details > summary:hover::after {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.listing-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .listing-details h3 {
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
+  margin: 0;
+  font-size: var(--fs-h3);
+  color: inherit;
+}
+
+/* Open: the bar joins the panel below it and the chevron points up. */
+.listing-details[open] > summary {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-bottom: 0;
+}
+
+.listing-details[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.listing-details[open] > dl,
+.listing-details[open] > p {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 
 .listing-details dl {
@@ -521,7 +896,7 @@ tbody tr:last-child td {
 }
 
 .listing-details dt {
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   color: var(--text-faint);
   margin-bottom: 2px;
 }
@@ -633,18 +1008,18 @@ tbody tr:last-child td {
 .list-chip-black .list-swatch {
   background: var(--list-black);
 }
-.list-chip-blue .list-swatch {
-  background: var(--list-blue);
+.list-chip-grey .list-swatch {
+  background: var(--list-grey);
 }
 .list-chip-black.on {
   color: var(--list-black);
   background: var(--list-black-soft);
   border-color: var(--list-black);
 }
-.list-chip-blue.on {
-  color: var(--list-blue);
-  background: var(--list-blue-soft);
-  border-color: var(--list-blue);
+.list-chip-grey.on {
+  color: var(--list-grey);
+  background: var(--list-grey-soft);
+  border-color: var(--list-grey);
 }
 
 .b-strong .who-name,
@@ -687,6 +1062,11 @@ tbody tr:last-child td {
   background: var(--unsure);
   color: var(--surface);
 }
+.verdict-mark.v-policy {
+  border: none;
+  background: var(--policy);
+  color: var(--surface);
+}
 
 /* --- pair comparison ----------------------------------------------------- */
 
@@ -720,15 +1100,56 @@ tbody tr:last-child td {
   font-family: var(--sans);
 }
 
+/* A field that disagrees: evidence of two different people. Neutral grey,
+   so it is not mistaken for the red of an exact agreement. */
 .compare tr.contradicts {
-  background: var(--no-match-soft);
+  background: var(--surface-2);
 }
 
+/* An exact agreement: a red bar down the left, and both values in red. */
+.compare tr.exact {
+  background: var(--exact-soft);
+}
+.compare tr.exact td:first-child {
+  box-shadow: inset 4px 0 0 var(--exact);
+}
+.compare tr.exact .value {
+  color: var(--exact);
+  font-weight: 700;
+}
+
+.tag-exact {
+  color: #ffffff;
+  background: var(--alert);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Under the comparison: why the field scores are below their maximum. */
+.score-note {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--text-dim);
+}
+
+/* Per-field points: kept for reference, but quiet next to the values. */
 .score {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--fs-micro);
+  color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.score .faint {
+  opacity: 0.8;
+}
+.compare th.score-head {
+  color: var(--text-faint);
+  font-weight: 500;
 }
 
 .headline {
@@ -746,18 +1167,25 @@ tbody tr:last-child td {
   border-left: 4px solid currentColor;
   font-weight: 600;
 }
+/* A Blacklist match is the one thing the Admission Team must not miss. */
 .list-black {
-  color: var(--list-black);
-  background: var(--list-black-soft);
+  color: var(--alert-text);
+  background: var(--alert);
+  border-left-color: var(--alert);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
-.list-blue {
-  color: var(--list-blue);
-  background: var(--list-blue-soft);
+.list-grey {
+  color: var(--list-grey);
+  background: var(--list-grey-soft);
 }
 
 .headline .total {
   font-family: var(--mono);
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -799,29 +1227,31 @@ tbody tr:last-child td {
 }
 .match-label {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-h2);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-dim);
+  line-height: 1.35;
+  color: var(--text);
 }
 
 .outcome-card {
-  margin-bottom: 16px;
-  padding: 12px 14px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
   border: 1px solid var(--border);
   border-left: 4px solid currentColor;
   border-radius: var(--radius);
   background: var(--surface);
 }
 .outcome-card strong {
-  font-size: 15px;
+  font-size: var(--fs-h2);
 }
 .outcome-pass {
   color: var(--match);
 }
 .outcome-fail {
   color: var(--no-match);
+}
+.outcome-policy {
+  color: var(--policy);
 }
 .outcome-pending {
   color: var(--text-dim);
@@ -878,6 +1308,12 @@ tbody tr:last-child td {
   border-color: var(--unsure);
   background: var(--unsure-soft);
 }
+/* Proceed as per policy: a match, decided outside the application. */
+.verdict-btn.on-policy {
+  color: var(--policy);
+  border-color: var(--policy);
+  background: var(--policy-soft);
+}
 
 textarea.notes {
   width: 100%;
@@ -909,7 +1345,7 @@ textarea.notes {
 
 .label-caps {
   display: block;
-  font-size: 11.5px;
+  font-size: var(--fs-micro);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-faint);
@@ -1101,14 +1537,14 @@ textarea.notes {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 16px;
+  padding: 6px 16px;
   background: var(--accent-soft);
   color: var(--text);
   border-bottom: 1px solid var(--accent);
   font-size: 13.5px;
   /* Under the top bar, so it stays in view when Review scrolls to the open applicant. */
   position: sticky;
-  top: 52px;
+  top: var(--topbar-h);
   z-index: 19;
 }
 
@@ -1138,9 +1574,13 @@ textarea.notes {
 
 /* The review cycle line under the Review heading, and the warning shown
    before a new cycle archives everything. */
+/* At the foot of Review, after the work: rarely used, and drastic. */
 .cycle {
-  margin-bottom: 14px;
-  font-size: 12.5px;
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--text-dim);
 }
 
 .cycle-line {
@@ -1191,4 +1631,18 @@ textarea.notes {
   background: var(--surface);
   color: var(--text);
   resize: vertical;
+}
+
+/* Asked before a second Fail for one applicant is recorded. */
+.second-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  border: 1px solid var(--unsure);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--unsure-soft);
 }

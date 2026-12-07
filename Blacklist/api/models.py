@@ -31,10 +31,34 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
 
 
 def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+class UTCDateTime(TypeDecorator):
+    """A timestamp stored as UTC and always read back marked as UTC.
+
+    SQLite keeps no time zone: a timezone-aware column hands back a bare
+    datetime, which the API then sent without an offset and the browser read
+    as local time -- 5 h 30 min out in India. Postgres keeps the zone; this
+    gives both databases the same answer. The screen shows these in IST.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and value.tzinfo is not None:
+            value = value.astimezone(dt.timezone.utc)
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=dt.timezone.utc)
+        return value
 
 
 class Base(DeclarativeBase):
@@ -65,8 +89,8 @@ class AppUser(Base):
     subject: Mapped[str] = mapped_column(String(128), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(256))
-    first_seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    last_seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    first_seen_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    last_seen_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class Session(Base):
@@ -96,9 +120,9 @@ class Session(Base):
     # Everything the directory says they may act as, so the choice can be
     # offered and re-offered without going back to the identity provider.
     available_roles: Mapped[str] = mapped_column(String(256), nullable=False, default="")
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    expires_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime())
 
     __table_args__ = (Index("ix_sessions_subject", "subject"),)
 
@@ -126,12 +150,12 @@ class UploadedFile(Base):
     sheet_name: Mapped[str | None] = mapped_column(String(256))
     uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     uploaded_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    uploaded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    uploaded_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
     # Only meaningful for blacklist files: the version runs score against.
     # Set by a Blacklist Owner, never chosen per-run by the Admission Team --
     # otherwise they could fish by re-running against older versions.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime())
 
     __table_args__ = (
         CheckConstraint("kind IN ('blacklist','admission')", name="ck_uploaded_files_kind"),
@@ -159,7 +183,7 @@ class RunFiles(Base):
         Integer, ForeignKey("uploaded_files.file_id"), nullable=False
     )
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
     # The review cycle the run belongs to; null for runs from before the
     # first cycle was started. Only the current cycle's runs are visible.
     cycle_id: Mapped[int | None] = mapped_column(
@@ -189,7 +213,7 @@ class ReviewCycle(Base):
     __tablename__ = "review_cycles"
 
     cycle_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
     started_by: Mapped[str] = mapped_column(String(128), nullable=False)
     started_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
@@ -222,9 +246,9 @@ class Job(Base):
     progress_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    started_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime())
+    finished_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime())
 
     __table_args__ = (
         CheckConstraint(
@@ -248,7 +272,7 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
 
     audit_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), default=utcnow)
     actor: Mapped[str | None] = mapped_column(String(128))
     actor_email: Mapped[str | None] = mapped_column(String(320))
     actor_roles: Mapped[str | None] = mapped_column(String(256))

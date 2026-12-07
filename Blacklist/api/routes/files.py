@@ -126,8 +126,8 @@ def _delete(db, request, principal, row: UploadedFile) -> Response:
     if open_job is not None:
         # The worker reads the file when it picks the job up.
         refusal = (
-            f"job {open_job.job_id} is still scoring this file. Wait for it "
-            "to finish before deleting the file."
+            "A screening is still in progress. Wait for it to finish before "
+            "deleting this file."
         )
     if refusal is not None:
         audit.record(
@@ -257,8 +257,8 @@ async def upload_blacklist(
     ).first()
     if open_job is not None:
         refusal = (
-            f"job {open_job.job_id} is still scoring against the current classified "
-            "file. Wait for it to finish before uploading a new one."
+            "A screening is still in progress. Wait for it to finish before "
+            "uploading a new classified file."
         )
         audit.record(
             db,
@@ -455,8 +455,8 @@ async def upload_admission(
     ).first()
     if open_job is not None:
         refusal = (
-            f"job {open_job.job_id} is still scoring the current applicant file. "
-            "Wait for it to finish before uploading a new one."
+            "A screening is still in progress. Wait for it to finish before "
+            "uploading a new applicant list."
         )
         audit.record(
             db,

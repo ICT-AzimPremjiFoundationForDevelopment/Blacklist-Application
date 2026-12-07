@@ -12,15 +12,15 @@ export default function Runs() {
     <>
       <h1>Runs</h1>
       <p className="lede">
-        Every completed scoring run. Pairs from later runs are appended to
-        Review Matches rather than mixed into earlier ones, so the order a
-        reviewer sees never shifts under them.
+        Every completed screening. Matches from later screenings are added to
+        the end of Review Matches, so the order a reviewer sees never changes
+        under them.
       </p>
       <p className="lede" style={{ marginTop: -10 }}>
-        Three different downloads: <strong>Pending</strong> is the worklist of
-        pairs still awaiting an outcome, <strong>Reviewed</strong> is every
-        pair that has one, and <strong>Confirmed</strong> is only those called
-        the same person.
+        Three different downloads: <strong>Pending</strong> is the matches
+        still without a decision, <strong>Reviewed</strong> is every match
+        that has one, and <strong>Confirmed</strong> is only the matches marked
+        as the same person.
       </p>
 
       <div className="card">
@@ -31,14 +31,14 @@ export default function Runs() {
               All runs:
             </span>
             <DownloadButton
-              title="Every reviewed pair across all runs, each pair once"
+              title="Every reviewed match across all screenings, each match once"
               disabled={!anyDecided}
               onDownload={() => exportOutcomes("reviewed", null)}
             >
               Reviewed
             </DownloadButton>
             <DownloadButton
-              title="Every pair confirmed as the same person, across all runs"
+              title="Every match marked as the same person, across all screenings"
               disabled={!anyDecided}
               onDownload={() => exportOutcomes("confirmed", null)}
             >
@@ -68,8 +68,8 @@ export default function Runs() {
                   <td className="mono dim">
                     {run.new_count} new
                     {run.scored_count !== null && run.scored_count !== run.new_count && (
-                      <span title="The rest were unchanged since an earlier run">
-                        {" "}({run.scored_count} scored)
+                      <span title="The rest had not changed since an earlier screening">
+                        {" "}({run.scored_count} screened)
                       </span>
                     )}
                     <br />
@@ -100,20 +100,20 @@ export default function Runs() {
                         Review
                       </Link>
                       <DownloadButton
-                        title="The pairs still awaiting an outcome"
+                        title="The matches still without a decision"
                         onDownload={() => exportRun(run.run_id, "pending")}
                       >
                         Pending
                       </DownloadButton>
                       <DownloadButton
-                        title="Every reviewed pair, with verdict, reviewer and timestamp"
+                        title="Every reviewed match, with decision, reviewer and time"
                         disabled={!run.decided}
                         onDownload={() => exportRun(run.run_id, "reviewed")}
                       >
                         Reviewed
                       </DownloadButton>
                       <DownloadButton
-                        title="Only the pairs confirmed as the same person"
+                        title="Only the matches marked as the same person"
                         disabled={!run.decided}
                         onDownload={() => exportRun(run.run_id, "confirmed")}
                       >
@@ -128,7 +128,7 @@ export default function Runs() {
         </div>
 
         {runs.data && !runs.data.length && (
-          <p className="empty">No runs yet.</p>
+          <p className="empty">No screenings yet.</p>
         )}
         <ErrorNotice error={runs.error} />
       </div>

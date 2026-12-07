@@ -1,6 +1,8 @@
+import { isDecided } from "./types";
 import type {
   ApplicantChange,
   Bucket,
+  ClassifiedLost,
   ListType,
   PairSummary,
   UnmatchedApplicant,
@@ -29,6 +31,18 @@ export interface ApplicantGroup {
   unmatched: UnmatchedApplicant | null;
   /** New or updated in the latest upload; null when carried over. */
   change: ApplicantChange | null;
+  /** Earlier decisions whose classified entry was removed or no longer matches. */
+  classified_lost: ClassifiedLost[];
+}
+
+/** A match of this applicant needs deciding again: its classified entry changed. */
+export function needsClassifiedCheck(group: ApplicantGroup): boolean {
+  return group.pairs.some((p) => p.classified_change?.needs_recheck);
+}
+
+/** Anything about this applicant's classified entries the reviewer should see. */
+export function hasClassifiedAlert(group: ApplicantGroup): boolean {
+  return needsClassifiedCheck(group) || group.classified_lost.length > 0;
 }
 
 export const CHANGE_LABEL: Record<ApplicantChange, string> = {
@@ -36,15 +50,16 @@ export const CHANGE_LABEL: Record<ApplicantChange, string> = {
   updated: "Updated",
 };
 
-export type ApplicantOutcome = "pass" | "fail" | "pending";
+export type ApplicantOutcome = "pass" | "fail" | "policy" | "pending";
 
 export const APPLICANT_OUTCOME_LABEL: Record<ApplicantOutcome, string> = {
   pass: "Pass",
   fail: "Fail",
+  policy: "Proceed as per policy",
   pending: "Pending",
 };
 
-export const NO_MATCH_LABEL = "No Match- BL Check Passed";
+export const NO_MATCH_LABEL = "No matches found";
 
 /**
  * Fail as soon as any match is a Fail. Pass only when every match is a Pass.
@@ -53,6 +68,8 @@ export const NO_MATCH_LABEL = "No Match- BL Check Passed";
  */
 export function applicantOutcome(verdicts: (Verdict | null)[]): ApplicantOutcome {
   if (verdicts.some((v) => v === "match")) return "fail";
+  // A match too, decided outside the application. Fail, the stricter, wins.
+  if (verdicts.some((v) => v === "policy")) return "policy";
   if (verdicts.length > 0 && verdicts.every((v) => v === "not_match")) return "pass";
   return "pending";
 }
@@ -63,7 +80,7 @@ export function groupOutcome(group: ApplicantGroup): ApplicantOutcome {
 
 /** Every match has a Pass or Fail. Trivially true with no match to decide. */
 export function isComplete(group: ApplicantGroup): boolean {
-  return group.pairs.every((p) => p.verdict === "match" || p.verdict === "not_match");
+  return group.pairs.every((p) => isDecided(p.verdict));
 }
 
 /**
@@ -73,6 +90,7 @@ export function isComplete(group: ApplicantGroup): boolean {
 export function groupByApplicant(
   pairs: PairSummary[],
   unmatched: UnmatchedApplicant[] = [],
+  lost: ClassifiedLost[] = [],
 ): ApplicantGroup[] {
   const groups = new Map<string, ApplicantGroup>();
   for (const pair of pairs) {
@@ -88,6 +106,7 @@ export function groupByApplicant(
         pairs: [pair],
         unmatched: null,
         change: pair.change ?? null,
+        classified_lost: [],
       });
     }
   }
@@ -100,7 +119,11 @@ export function groupByApplicant(
       pairs: [],
       unmatched: applicant,
       change: applicant.change ?? null,
+      classified_lost: [],
     });
+  }
+  for (const item of lost) {
+    groups.get(item.applicant_key)?.classified_lost.push(item);
   }
   return [...groups.values()];
 }
@@ -145,6 +168,7 @@ export type ApplicantSort =
   | "score-asc"
   | "pending-first"
   | "reviewed-first"
+  | "name-asc"
   | "queue";
 
 export const SORT_LABEL: Record<ApplicantSort, string> = {
@@ -153,6 +177,7 @@ export const SORT_LABEL: Record<ApplicantSort, string> = {
   "score-asc": "Score: low to high",
   "pending-first": "Not reviewed first",
   "reviewed-first": "Reviewed first",
+  "name-asc": "Name: A to Z",
   queue: "Default order",
 };
 
@@ -178,7 +203,13 @@ export function sortRanks(groups: ApplicantGroup[], sort: ApplicantSort): Map<st
     .sort((a, b) => {
       if (sort === "queue") return a.index - b.index;
       const none = Number(!!a.g.unmatched) - Number(!!b.g.unmatched);
-      return none || status(a.g) - status(b.g) || score(a.g) - score(b.g) || a.index - b.index;
+      const name =
+        sort === "name-asc"
+          ? a.g.admission_name.localeCompare(b.g.admission_name, "en", { sensitivity: "base" })
+          : 0;
+      return (
+        none || name || status(a.g) - status(b.g) || score(a.g) - score(b.g) || a.index - b.index
+      );
     });
   return new Map(order.map(({ g }, rank) => [g.applicant_key, rank]));
 }

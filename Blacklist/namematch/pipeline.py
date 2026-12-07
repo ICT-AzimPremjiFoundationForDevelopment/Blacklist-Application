@@ -75,6 +75,9 @@ def check_admission_ids(records: list[Record], column_mapping: dict[str, str]) -
         )
 
 
+_BASIS_LIST_TYPE = {"grey": "blue"}
+
+
 def scoring_basis(list_records: list[Record], cfg: MatchConfig) -> str:
     """Fingerprint of everything an applicant's score depends on besides
     their own data: the classified list's contents and the scoring config.
@@ -85,8 +88,10 @@ def scoring_basis(list_records: list[Record], cfg: MatchConfig) -> str:
     # Listing details are shown with each match, so a change to them has to
     # reach the reviewer. Added only when present, so a list without them
     # keeps the fingerprint it had before they existed.
+    # Greylist records are fingerprinted under the list's earlier name, "blue",
+    # so the rename did not send every applicant back to be scored again.
     entries = sorted(
-        f"{rec.identity_hash}:{rec.list_type}"
+        f"{rec.identity_hash}:{_BASIS_LIST_TYPE.get(rec.list_type, rec.list_type)}"
         + (f":{json.dumps(rec.listing, sort_keys=True)}" if any(rec.listing.values()) else "")
         for rec in list_records
     )
@@ -355,7 +360,8 @@ def _write_outcomes(
 ) -> tuple[Path, int, dict[str, int]]:
     rows = [r for r in rows if r["verdict"] is not None]
     if confirmed_only:
-        rows = [r for r in rows if r["verdict"] == "match"]
+        # Proceed as per policy is a match too, decided outside the application.
+        rows = [r for r in rows if r["verdict"] in ("match", "policy")]
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
@@ -423,7 +429,7 @@ def confirmed_duplicates(db_path: str | Path, run_id: int | None = None) -> list
                JOIN pairs p ON p.pair_key = d.pair_key AND p.run_id = :run_id
                JOIN records n ON n.record_id = p.new_record_id
                JOIN records l ON l.record_id = p.list_record_id
-               WHERE d.verdict = 'match'
+               WHERE d.verdict IN ('match', 'policy')
                ORDER BY p.total DESC""",
             {"run_id": run_id},
         )

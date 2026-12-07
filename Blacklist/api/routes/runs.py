@@ -31,7 +31,7 @@ from namematch import pipeline
 
 from .. import audit, engine_db
 from ..deps import AdmissionTeam, AnyRole, Config, Db
-from ..models import FileKind, Job, JobState, RunFiles, UploadedFile
+from ..models import AppUser, FileKind, Job, JobState, RunFiles, UploadedFile
 from ..storage import build_storage
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -40,7 +40,17 @@ _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _OPEN_STATES = (JobState.QUEUED.value, JobState.RUNNING.value)
 
 
-def _job_json(job: Job) -> dict:
+def _run_by(db, jobs: list[Job]) -> dict[str, str]:
+    """Who started each job, by subject: the name from their sign-in, else
+    their email."""
+    subjects = {job.created_by for job in jobs if job.created_by}
+    if not subjects:
+        return {}
+    users = db.scalars(select(AppUser).where(AppUser.subject.in_(subjects)))
+    return {user.subject: user.display_name or user.email for user in users}
+
+
+def _job_json(job: Job, run_by: dict[str, str] | None = None) -> dict:
     return {
         "job_id": job.job_id,
         "state": job.state,
@@ -51,6 +61,7 @@ def _job_json(job: Job) -> dict:
         "progress_total": job.progress_total,
         "error": job.error,
         "created_at": job.created_at,
+        "created_by_name": (run_by or {}).get(job.created_by),
         "started_at": job.started_at,
         "finished_at": job.finished_at,
     }
@@ -92,8 +103,8 @@ async def start_run(
         db.commit()
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "no blacklist version is active. A Blacklist Owner has to upload "
-            "the classified file before applicant lists can be scored.",
+            "No classified list is available. The Classified List Owner must "
+            "upload one before screening can start.",
         )
 
     existing = db.scalars(
@@ -108,8 +119,7 @@ async def start_run(
         # identical result, and scoring is measured in minutes.
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"this file is already queued against the active blacklist as job "
-            f"{existing.job_id}",
+            "Screening has already started for this file.",
         )
 
     job = Job(
@@ -133,15 +143,22 @@ async def start_run(
         blacklist_rows=blacklist.row_count,
     )
     db.commit()
-    return _job_json(job)
+    return _job_json(job, _run_by(db, [job]))
 
 
 @router.get("/jobs")
 async def list_jobs(db: Db, principal: AnyRole):
     # The whole team's: there is one applicant file, and a colleague's job
-    # is what holds up the next upload.
+    # is what holds up the next upload. Only the current review cycle's:
+    # a new cycle archives the earlier jobs along with their runs. No job can
+    # be open across the boundary -- a cycle is refused while one is.
     statement = select(Job).order_by(Job.job_id.desc()).limit(50)
-    return [_job_json(job) for job in db.scalars(statement)]
+    cycle = engine_db.current_cycle(db)
+    if cycle is not None:
+        statement = statement.where(Job.created_at >= cycle.started_at)
+    jobs = list(db.scalars(statement))
+    run_by = _run_by(db, jobs)
+    return [_job_json(job, run_by) for job in jobs]
 
 
 @router.get("/jobs/{job_id}")
@@ -149,7 +166,7 @@ async def get_job(job_id: int, db: Db, principal: AnyRole):
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such job")
-    return _job_json(job)
+    return _job_json(job, _run_by(db, [job]))
 
 
 def _visible_run(db, run_id: int, principal) -> RunFiles:

@@ -34,6 +34,36 @@ written, so a position never changes and a later run appends. A `pair_key`
 names two people, not two rows, so a pair re-flagged by a later run is listed
 once, at its first position.
 
+### Two reviewers deciding the same match
+
+The queue is shared, so two reviewers can have the same match open. A
+decision is never silently replaced by someone who had not seen it:
+
+- `GET /api/review/pairs/{key}` returns `decision_version`: which decision is
+  current (the newest `decision_history.history_id` in this review round; 0
+  while undecided).
+- `PUT .../decision` takes `{"expected_version": N}`, the version the screen
+  showed. If a decision was recorded since, it is refused with **409**,
+  `{"detail": {"code": "decision_changed", "message", "current", "current_version"}}`,
+  and audited as `denied`. The screen then offers **Keep their decision** or
+  **Replace with mine**, which saves again with `expected_version` =
+  `current_version`. The audit row of a decision that replaces a colleague's
+  records `replaced_reviewer` and `replaced_verdict`.
+- The same reviewer sending exactly the decision already on record (a
+  retried request) is not a clash: nothing is written twice.
+- Saves on one applicant are taken one at a time: the endpoint locks the
+  applicant's record (`namematch.db.lock_applicant`) before checking, so two
+  clicks at the same instant give one 200 and one 409, and the second-Fail
+  note rule cannot be slipped by two reviewers failing two matches at once.
+  Bulk Pass takes the same lock and re-reads each match before passing it.
+- `expected_version` is optional: a caller that omits it (a script, the CLI)
+  keeps the old last-decision-wins behaviour.
+
+The web app also refreshes the queue and the open matches every 30 seconds
+while the page is visible, and when the reviewer returns to the tab, so
+colleagues' decisions show up without a reload. A note being typed is never
+replaced by the refresh.
+
 ### Applicants are known by admission ID
 
 Every admission file must carry an admission ID column -- a header such as
@@ -78,9 +108,53 @@ as denied, since that is what probing the blacklist through it looks like.
 `api/routes/cycles.py`, Admission Team only. `GET /api/review/cycle` returns
 the current cycle and what starting a new one would archive (runs,
 applicants reviewed / open / unmatched, decisions and who made them, open
-jobs). The Review screen shows this as a warning before anyone confirms.
-`POST /api/review/cycle` with `{"reason": "...", "run_ids": [...]}` starts a
-new cycle **for the whole team**, because the queue is shared.
+jobs). `POST /api/review/cycle` with `{"reason": "...", "run_ids": [...]}`
+starts a new cycle **for the whole team**, because the queue is shared.
+
+**The web app hides this by default.** The review-round line and the "Start a
+new review round" control under the review queue only appear when the web
+app is built with `VITE_FEATURE_NEW_ROUND=1`. Otherwise IT starts a new round
+from the command line, below. The API endpoints are unchanged.
+
+#### Starting a new review round from the command line (IT)
+
+Run it where the API runs, from the project folder, with the same environment
+as the API (`.env`, `NAMEMATCH_DB_URL`, ...) so it opens the same database. On
+Cloud Run, run it as a job from the same image with the same env vars and
+Cloud SQL connection as the API service.
+
+```
+# 1. See the current round and what a new one would archive. Changes nothing.
+.venv\Scripts\python -m api.cycle status
+
+# 2. Start a new round. Shows the same summary, then asks you to type "yes".
+.venv\Scripts\python -m api.cycle start --reason "2027 admissions" ^
+    --email it.person@example.org --by "IT Person"
+
+# Unattended (scripts, Cloud Run job): skip the question with --yes.
+.venv\Scripts\python -m api.cycle start --reason "..." --email ... --yes
+```
+
+| Option | Required | Meaning |
+|---|---|---|
+| `--reason` | yes | Why the round is starting; up to 500 characters. Shown and audited. |
+| `--email` | yes | Who is starting it; recorded as "started by" and in the audit log. |
+| `--by` | no | Their name as shown in the app (default: the email). |
+| `--yes` | no | Don't ask for confirmation. |
+
+Exit status: `0` started (or status shown), `1` refused or cancelled, `2` bad
+arguments. It is refused, and nothing changes, when:
+
+- a screening is still queued or running (wait for it to finish);
+- there is nothing to archive (no screening in the current round);
+- a screening finished while the confirmation question was open (run it
+  again so you see what will be archived).
+
+It runs the same checks and writes the same records as the endpoint
+(`check_start` and `start_new_cycle` in `cycles.py`). The audit row
+`cycle.start` has actor `cli:<operating-system user>`, the given email, and
+user agent `command line`. Before starting a round, the team may want to
+download the results from the Review screen: archived results leave the app.
 
 A new cycle archives. It doesn't delete anything:
 
@@ -154,6 +228,7 @@ One image (`Dockerfile`) serves three roles; only the command differs:
 | API + web app | service | default (`uvicorn ... --proxy-headers`) |
 | Scoring worker | worker pool, 1 instance | `python -m api.worker` |
 | Migrations | job, run before each deploy | `alembic upgrade head` |
+| New review round | job, run when the Admission Team asks | `python -m api.cycle start --reason "..." --email ... --yes` |
 
 - **Web app.** The image builds `web/` and the API serves `web/dist` from
   the same origin, so the session cookie needs no cross-site handling.

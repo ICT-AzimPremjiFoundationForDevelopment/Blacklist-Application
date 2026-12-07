@@ -12,12 +12,29 @@ import {
   DeleteButton,
   ErrorNotice,
   formatBytes,
+  formatCount,
   formatWhen,
   Meter,
   Tag,
 } from "../components/Layout";
 
-function JobRow({ job, fileName }: { job: Job; fileName: string | undefined }) {
+const STATE_LABEL: Record<Job["state"], string> = {
+  queued: "Waiting",
+  running: "In progress",
+  done: "Done",
+  failed: "Failed",
+};
+
+function JobRow({
+  job,
+  fileName,
+  replaced = false,
+}: {
+  job: Job;
+  fileName: string | undefined;
+  /** A finished job whose results a later run has taken over. */
+  replaced?: boolean;
+}) {
   const label: Record<Job["state"], string> = {
     queued: "low",
     running: "medium",
@@ -29,27 +46,30 @@ function JobRow({ job, fileName }: { job: Job; fileName: string | undefined }) {
       <td className="mono">{job.job_id}</td>
       <td>{fileName ?? <span className="faint">file {job.admission_file_id}</span>}</td>
       <td>
-        <Tag kind={label[job.state]}>{job.state}</Tag>
+        <Tag kind={label[job.state]}>{STATE_LABEL[job.state]}</Tag>
       </td>
       <td style={{ minWidth: 180 }}>
         {job.state === "queued" && job.progress_done === 0 ? (
           // Scoring is done by a separate worker process. A job that never
           // leaves this state means that process is not running.
-          <span className="dim">waiting for the scoring worker to pick this up</span>
+          <span className="dim">Waiting to start</span>
         ) : job.state === "running" || job.state === "queued" ? (
           <div className="row" style={{ gap: 8 }}>
             <Meter done={job.progress_done} total={job.progress_total} />
             <span className="mono faint">
-              {job.progress_done}/{job.progress_total}
+              {formatCount(job.progress_done)} of {formatCount(job.progress_total)} screened
             </span>
           </div>
         ) : job.state === "failed" ? (
           <span className="dim">{job.error}</span>
+        ) : replaced ? (
+          <span className="faint">Older result. A later screening is in use.</span>
         ) : (
-          <span className="dim">scored &mdash; ready in Review Matches</span>
+          <span className="dim">Done. Matches are ready in Review Matches.</span>
         )}
       </td>
       <td className="dim">{formatWhen(job.created_at)}</td>
+      <td className="dim">{job.created_by_name ?? "--"}</td>
     </tr>
   );
 }
@@ -76,6 +96,18 @@ export default function AdmissionFiles() {
   const fileName = (id: number) => files.data?.find((f) => f.file_id === id)?.original_name;
   const current = files.data?.[0] ?? null;
   const [replacing, setReplacing] = useState<File | null>(null);
+  const [showEarlier, setShowEarlier] = useState(false);
+  // Newest first. The latest finished job is the one whose results Review
+  // Matches shows; anything after it (still open, or failed since) stays in
+  // view, and everything before it folds away -- except an open job, which
+  // is always shown.
+  const allJobs = jobs.data ?? [];
+  const latestDone = allJobs.findIndex((j) => j.state === "done");
+  const isOpen = (j: Job) => j.state === "queued" || j.state === "running";
+  const currentJobs =
+    latestDone < 0 ? allJobs : allJobs.filter((j, i) => i <= latestDone || isOpen(j));
+  const earlierJobs =
+    latestDone < 0 ? [] : allJobs.filter((j, i) => i > latestDone && !isOpen(j));
   /** The server refuses a new file while one is being scored. */
   const busy = scoring.size > 0;
   const send = (file: File) => {
@@ -94,13 +126,13 @@ export default function AdmissionFiles() {
 
   return (
     <>
-      <h1>Applicant list</h1>
+      <h1>Upload applicant list</h1>
       <p className="lede">
-        Upload the applicant file and score it against the classified list. There
-        is one file for the whole team: a new upload replaces it. When it is
-        scored, only new applicants and those whose details changed are scored
-        again; everyone else keeps their review. Scoring runs in the background,
-        and you can leave the page.
+        Upload the applicant list, then screen it against the classified list.
+        The whole team shares one applicant list. Each upload updates it.
+        Screening covers only new applicants and applicants whose details have
+        changed. Decisions already made for everyone else are kept. Screening
+        runs in the background, so you can leave this page.
       </p>
 
       <div className="card">
@@ -122,7 +154,7 @@ export default function AdmissionFiles() {
               className="btn btn-primary"
               onClick={() => input.current?.click()}
               disabled={upload.isPending || replacing !== null || busy}
-              title={busy ? "Wait for the current scoring job to finish" : undefined}
+              title={busy ? "Wait for the current screening to finish" : undefined}
             >
               {upload.isPending ? "Uploading..." : "Upload Applicant File"}
             </button>
@@ -132,11 +164,13 @@ export default function AdmissionFiles() {
         {replacing && current && (
           <div className="card-body replace-confirm">
             <span>
-              Replace <strong>{current.original_name}</strong> with{" "}
-              <strong>{replacing.name}</strong>? Once the new file is scored, Review
-              Matches shows only the applicants in it. Reviews of applicants whose
-              details are unchanged are kept; applicants left out of the new file
-              are removed from Review Matches.
+              Update the applicant list with <strong>{replacing.name}</strong>? The
+              list will be revised to match this file. Decisions already made are
+              kept for applicants whose details have not changed, as long as the
+              classified list has not changed since. New applicants and applicants
+              with changed details will need screening and review. Applicants not in
+              this file are hidden from Review Matches. Their decisions stay on
+              record and come back if they are added again.
             </span>
             <span className="row" style={{ gap: 6 }}>
               <button
@@ -146,7 +180,7 @@ export default function AdmissionFiles() {
                   setReplacing(null);
                 }}
               >
-                Replace
+                Update list
               </button>
               <button className="btn btn-sm" onClick={() => setReplacing(null)}>
                 Cancel
@@ -158,8 +192,9 @@ export default function AdmissionFiles() {
         {started && !startRun.isError && (
           <div className="card-body">
             <p className="notice" role="status">
-              Scoring started for <strong>{started}</strong>. Progress is shown under
-              Scoring jobs below; the matches appear in Review Matches when it finishes.
+              Screening started for <strong>{started}</strong>. Follow progress under
+              Screening history below. Matches will appear in Review Matches when it
+              is done.
             </p>
           </div>
         )}
@@ -206,8 +241,8 @@ export default function AdmissionFiles() {
                         {starting === file.file_id
                           ? "Starting..."
                           : scoring.has(file.file_id)
-                            ? "Scoring..."
-                            : "Score against classified list"}
+                            ? "Screening..."
+                            : "Initiate screening"}
                       </button>
                       <DeleteButton
                         onDelete={() => remove.mutate(file.file_id)}
@@ -227,32 +262,54 @@ export default function AdmissionFiles() {
         <ErrorNotice error={files.error} />
       </div>
 
-      {!!jobs.data?.length && (
+      {allJobs.length > 0 && (
         <div className="card" style={{ marginTop: 16 }}>
           <div className="card-head">
-            <h2>Scoring jobs</h2>
+            <h2>Screening history</h2>
             <span className="faint" style={{ fontSize: 12.5 }}>
-              progress is counted in applicant records
+              Progress is counted in applicants
             </span>
           </div>
           <div className="scroll-x">
             <table>
               <thead>
                 <tr>
-                  <th>Job</th>
+                  <th>No.</th>
                   <th>File</th>
-                  <th>State</th>
+                  <th>Status</th>
                   <th>Progress</th>
                   <th>Started</th>
+                  <th>Run by</th>
                 </tr>
               </thead>
               <tbody>
-                {jobs.data.map((job) => (
+                {currentJobs.map((job) => (
                   <JobRow key={job.job_id} job={job} fileName={fileName(job.admission_file_id)} />
                 ))}
+                {showEarlier &&
+                  earlierJobs.map((job) => (
+                    <JobRow
+                      key={job.job_id}
+                      job={job}
+                      fileName={fileName(job.admission_file_id)}
+                      replaced={job.state === "done"}
+                    />
+                  ))}
               </tbody>
             </table>
           </div>
+          {earlierJobs.length > 0 && (
+            <div className="card-body">
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-expanded={showEarlier}
+                onClick={() => setShowEarlier((v) => !v)}
+              >
+                {showEarlier ? "Hide earlier screenings" : `Show earlier screenings this review round (${earlierJobs.length})`}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </>

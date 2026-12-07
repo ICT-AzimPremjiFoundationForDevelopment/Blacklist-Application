@@ -260,6 +260,7 @@ export function useStartRun() {
 // ---------------------------------------------------------------------------
 
 export function useQueueData(runId: number | null, enabled: boolean) {
+  const client = useQueryClient();
   return useQuery({
     queryKey: keys.queue(runId),
     queryFn: () =>
@@ -270,6 +271,11 @@ export function useQueueData(runId: number | null, enabled: boolean) {
     // The rail must reflect an outcome the moment it is recorded, so this is
     // never served stale.
     staleTime: 0,
+    // Colleagues' decisions too: refreshed every 30 seconds while the page is
+    // visible, and on coming back to it -- but not while a save of this
+    // reviewer's is in flight, whose optimistic mark it would briefly undo.
+    refetchInterval: () => (client.isMutating() ? false : REVIEW_REFRESH_MS),
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -279,11 +285,26 @@ export function useQueueData(runId: number | null, enabled: boolean) {
  * With a run filter, that run's copy of each pair -- a pair can be flagged by
  * more than one run, and the filtered rail lists the one in its run.
  */
-export function usePairs(pairKeys: string[], runId: number | null = null) {
+export function usePairs(
+  pairKeys: string[],
+  runId: number | null = null,
+  /**
+   * The newest screening the queue knows of. A pair keeps its key across
+   * screenings -- a classified entry moving between the Greylist and the
+   * Blacklist does not change it -- so without this a new screening would
+   * leave the open match showing its old list and no change alert.
+   */
+  latestRunId: number | null = null,
+) {
   return useQueries({
     queries: pairKeys.map((pairKey) => ({
       // Extends keys.pair(), so invalidating that prefix still refetches this.
-      queryKey: [...keys.pair(pairKey), runId] as const,
+      queryKey: [...keys.pair(pairKey), runId, latestRunId] as const,
+      // As for the queue: a decision or a change alert must never be served stale.
+      staleTime: 0,
+      // A colleague's decision on an open match shows up while it is read.
+      refetchInterval: REVIEW_REFRESH_MS,
+      refetchOnWindowFocus: true,
       queryFn: () =>
         request<PairDetail>(
           runId === null
@@ -294,12 +315,18 @@ export function usePairs(pairKeys: string[], runId: number | null = null) {
   });
 }
 
-export type RecordDecision = UseMutationResult<
-  Decision,
-  Error,
-  { pairKey: string; verdict: Verdict; notes?: string | null },
-  unknown
->;
+export interface DecisionInput {
+  pairKey: string;
+  verdict: Verdict;
+  notes?: string | null;
+  /** The decision_version the screen showed; the save is refused if it moved. */
+  expectedVersion?: number;
+}
+
+export type RecordDecision = UseMutationResult<Decision, Error, DecisionInput, unknown>;
+
+/** How often an open review screen picks up colleagues' decisions. */
+export const REVIEW_REFRESH_MS = 30_000;
 
 /**
  * Record an outcome.
@@ -314,18 +341,14 @@ export function useRecordDecision(runId: number | null): RecordDecision {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: ({
-      pairKey,
-      verdict,
-      notes,
-    }: {
-      pairKey: string;
-      verdict: Verdict;
-      notes?: string | null;
-    }) =>
+    mutationFn: ({ pairKey, verdict, notes, expectedVersion }: DecisionInput) =>
       request<Decision>(`/api/review/pairs/${pairKey}/decision`, {
         method: "PUT",
-        body: JSON.stringify({ verdict, notes: notes ?? null }),
+        body: JSON.stringify({
+          verdict,
+          notes: notes ?? null,
+          ...(expectedVersion === undefined ? {} : { expected_version: expectedVersion }),
+        }),
       }),
 
     onMutate: async ({ pairKey, verdict }) => {
@@ -362,8 +385,11 @@ export function useRecordDecision(runId: number | null): RecordDecision {
       client.invalidateQueries({ queryKey: keys.runs });
     },
 
-    // A dropped connection should not cost the reviewer the outcome.
-    retry: 2,
+    // A dropped connection should not cost the reviewer the outcome. A
+    // refusal (a clash, a missing note) is an answer, not a failure: retrying
+    // it would only be refused again.
+    retry: (count, error) =>
+      count < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
   });
 }
 

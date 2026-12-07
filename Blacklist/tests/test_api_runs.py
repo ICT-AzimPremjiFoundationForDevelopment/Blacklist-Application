@@ -58,7 +58,7 @@ def test_a_run_needs_an_active_blacklist(client):
 
     _, response = _submit(client)
     assert response.status_code == 409
-    assert "no blacklist version is active" in response.text
+    assert "No classified list is available" in response.text
 
 
 def test_the_submitter_does_not_choose_the_blacklist(client):
@@ -109,7 +109,7 @@ def test_the_applicant_file_cannot_be_replaced_while_a_run_is_scoring(client):
     assert response.status_code == 202
     refused = upload(client, ADM, admission_bytes(3), "next.xlsx")
     assert refused.status_code == 409
-    assert f"job {response.json()['job_id']}" in refused.text
+    assert "screening is still in progress" in refused.text
     assert [f["file_id"] for f in client.get(ADM).json()] == [file_id]
 
 
@@ -118,7 +118,7 @@ def test_a_double_submit_is_refused_rather_than_scored_twice(client):
     file_id, first = _submit(client)
     second = client.post(RUNS, json={"admission_file_id": file_id})
     assert second.status_code == 409
-    assert f"job {first.json()['job_id']}" in second.text
+    assert "already started" in second.text
 
 
 def test_a_bad_payload_is_rejected(client):
@@ -258,7 +258,7 @@ def test_a_job_abandoned_by_a_dead_worker_is_reaped(client):
 
     job = client.get(f"/api/jobs/{job_id}").json()
     assert job["state"] == "failed"
-    assert "stopped without finishing" in job["error"]
+    assert "stopped before it finished" in job["error"]
 
     with Session(engine()) as db:
         # Already failed, so a second pass has nothing to do.
@@ -541,7 +541,7 @@ def test_a_file_still_being_scored_cannot_be_deleted(client):
 
     response = client.delete(f"{ADM}/{file_id}")
     assert response.status_code == 409
-    assert "still scoring" in response.text
+    assert "screening is still in progress" in response.text
     assert ("admission.delete", "error") in audit_actions(client)
 
 

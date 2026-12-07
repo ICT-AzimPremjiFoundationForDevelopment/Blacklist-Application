@@ -250,12 +250,12 @@ footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88re
     <h2>Add up the score</h2>
   </div>
   <p>Each field carries a share of the 100 points, set by how well it tells people apart.</p>
-  <div class="weights" role="img" aria-label="Field weights: name 28, date of birth 24, mobile 20, father 14, mother 14">
-    <div style="flex:28;background:var(--f-name)"><b>28</b>Name</div>
-    <div style="flex:24;background:var(--f-dob)"><b>24</b>DOB</div>
-    <div style="flex:20;background:var(--f-mobile)"><b>20</b>Mobile</div>
-    <div style="flex:14;background:var(--f-father)"><b>14</b>Father</div>
-    <div style="flex:14;background:var(--f-mother)"><b>14</b>Mother</div>
+  <div class="weights" role="img" aria-label="Field weights: name 30, date of birth 40, mobile 10, father 10, mother 10">
+    <div style="flex:30;background:var(--f-name)"><b>30</b>Name</div>
+    <div style="flex:40;background:var(--f-dob)"><b>40</b>DOB</div>
+    <div style="flex:10;background:var(--f-mobile)"><b>10</b>Mobile</div>
+    <div style="flex:10;background:var(--f-father)"><b>10</b>Father</div>
+    <div style="flex:10;background:var(--f-mother)"><b>10</b>Mother</div>
   </div>
   <ul class="points">
     <li><strong>Only fields filled in on both records count.</strong> Their weights are scaled up so they still add to 100.</li>
@@ -290,10 +290,10 @@ footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88re
     <h2>Bucket the score, then apply the rules</h2>
   </div>
   <div class="buckets">
-    <div class="b-strong"><b>85+</b><span>High</span></div>
-    <div class="b-medium"><b>60–84</b><span>Medium</span></div>
-    <div class="b-low"><b>45–59</b><span>Low</span></div>
-    <div class="b-drop"><b>&lt; 45</b><span>Dropped, never shown</span></div>
+    <div class="b-strong"><b>&gt; 75</b><span>High</span></div>
+    <div class="b-medium"><b>&gt; 50 – 75</b><span>Medium</span></div>
+    <div class="b-low"><b>30 – 50</b><span>Low</span></div>
+    <div class="b-drop"><b>&lt; 30</b><span>Dropped, never shown</span></div>
   </div>
 
   <div class="block">
@@ -351,8 +351,8 @@ footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88re
   </div>
   <ul class="points">
     <li><strong>Nothing is pre-filtered.</strong> Every applicant is compared with every classified record, so a true match can't be skipped. About 1.5 million comparisons take seconds.</li>
-    <li><strong>Every match is kept, up to three per applicant,</strong> best first: any classified record scoring 45 or more. You decide each one: the applicant passes only if every match is a Pass, and a single Fail makes the applicant a Fail.</li>
-    <li>Applicants with no pair above 45 never enter the queue and aren't counted in "Reviewed X of Y".</li>
+    <li><strong>Every match is kept, up to three per applicant,</strong> best first: any classified record scoring 30 or more. You decide each one: the applicant passes only if every match is a Pass, and a single Fail makes the applicant a Fail.</li>
+    <li>Applicants with no pair scoring 30 or more never enter the queue and aren't counted in "Reviewed X of Y".</li>
   </ul>
 </section>
 
@@ -374,14 +374,14 @@ footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88re
 <script>
 (function () {
   var FIELDS = [
-    { key: "name", label: "Name", w: 28, color: "var(--f-name)", kind: "range", on: true, v: 0.90 },
-    { key: "dob", label: "DOB", w: 24, color: "var(--f-dob)", kind: "select", on: true, v: "1",
+    { key: "name", label: "Name", w: 30, color: "var(--f-name)", kind: "range", on: true, v: 0.90 },
+    { key: "dob", label: "DOB", w: 40, color: "var(--f-dob)", kind: "select", on: true, v: "1",
       options: [["1", "Exact (1.00)"], ["0.9", "Day/month swapped (0.90)"], ["0.7", "Within 3 days (0.70)"],
                 ["0.333", "Same year (0.33)"], ["0.2", "Placeholder year (0.20)"], ["0.167", "Year ±1 (0.17)"], ["0", "Different (0)"]] },
-    { key: "mobile", label: "Mobile", w: 20, color: "var(--f-mobile)", kind: "select", on: false, v: "1",
+    { key: "mobile", label: "Mobile", w: 10, color: "var(--f-mobile)", kind: "select", on: false, v: "1",
       options: [["1", "Exact (1.00)"], ["0.6", "One-digit typo (0.60)"], ["0", "Different (0)"]] },
-    { key: "father", label: "Father", w: 14, color: "var(--f-father)", kind: "range", on: true, v: 0.80 },
-    { key: "mother", label: "Mother", w: 14, color: "var(--f-mother)", kind: "range", on: false, v: 0.90 }
+    { key: "father", label: "Father", w: 10, color: "var(--f-father)", kind: "range", on: true, v: 0.80 },
+    { key: "mother", label: "Mother", w: 10, color: "var(--f-mother)", kind: "range", on: false, v: 0.90 }
   ];
   var STRUCTURED_DOB = ["1", "0.9", "0.7", "0.333"];
   var rows = document.getElementById("rows");
@@ -424,7 +424,7 @@ footer { border-top: 1px solid var(--rule); padding-top: 20px; font-size: 0.88re
     var raw = live ? (100 * weighted) / live : 0;
     var total = raw * conf;
 
-    var bucket = total >= 85 ? "strong" : total >= 60 ? "medium" : total >= 45 ? "low" : "drop";
+    var bucket = total > 75 ? "strong" : total > 50 ? "medium" : total >= 30 ? "low" : "drop";
     var notes = [];
     var structured = (dobTier !== null && STRUCTURED_DOB.indexOf(dobTier) >= 0) || mobTier === "1" || mobTier === "0.6";
     if (bucket === "strong" && !structured) { bucket = "medium"; notes.push("Capped at Medium: no supporting DOB or mobile evidence."); }

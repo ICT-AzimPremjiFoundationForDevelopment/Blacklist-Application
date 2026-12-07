@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     allowed_upload_suffixes: tuple[str, ...] = (".xlsx", ".xlsm")
 
     # --- review -----------------------------------------------------------
-    # Bulk Pass always covers low-score Bluelist matches, and low-score
+    # Bulk Pass always covers low-score Greylist matches, and low-score
     # Blacklist matches too unless this is turned off
     # (NAMEMATCH_BULK_PASS_BLACKLIST=0); the web app's
     # VITE_FEATURE_BULK_PASS_BLACKLIST should match it.

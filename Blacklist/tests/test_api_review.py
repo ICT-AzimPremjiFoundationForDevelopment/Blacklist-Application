@@ -27,7 +27,17 @@ def _queue(client, run_id: int | None = None) -> dict:
     return response.json()
 
 
-def _decide(client, key: str, verdict: str, notes: str | None = None):
+_DEFAULT = object()
+#: The note a test gives when it is not testing the note rule. Pass, and
+#: Proceed as per policy on a Greylist match, are refused without one.
+DEFAULT_NOTE = {"not_match": "Different person", "policy": "Refer to admissions committee"}
+
+
+def _decide(client, key: str, verdict: str, notes=_DEFAULT):
+    """Record a decision. Without `notes`, Pass and Proceed as per policy get
+    DEFAULT_NOTE; pass notes=None to send none."""
+    if notes is _DEFAULT:
+        notes = DEFAULT_NOTE.get(verdict)
     return client.put(f"{PAIRS}/{key}/decision", json={"verdict": verdict, "notes": notes})
 
 
@@ -78,7 +88,7 @@ def test_the_queue_lists_flagged_pairs_in_review_order(client):
         "admission_name", "blacklist_name", "list_type", "verdict", "change",
     }
     assert first["admission_name"] and first["blacklist_name"]
-    # The fixture's classified list has no Black / Blue column.
+    # The fixture's classified list has no Black / Grey column.
     assert first["list_type"] == "black"
     assert queue["resume_position"] == 1
 
@@ -150,6 +160,9 @@ def test_a_pair_shows_both_records_field_by_field(client):
     assert all(f["weight"] for f in pair["fields"])
     assert abs(sum(f["score"] or 0 for f in pair["fields"]) - pair["total"]) < 0.05
     assert {f["field"] for f in pair["fields"] if f["tier"]} <= {"dob", "mobile"}
+    # The factor every field's points were scaled by, for the "scores are
+    # reduced" note: 1 at full coverage, lower when little could be compared.
+    assert 0 < pair["confidence"] <= 1
     assert isinstance(pair["contradictions"], list) and isinstance(pair["flags"], list)
     assert pair["admission_row"] and pair["blacklist_row"]
     assert pair["decision"] is None and pair["history"] == []
@@ -163,7 +176,7 @@ def test_a_pair_says_which_classified_list_it_matched(client):
     classified = workbook_bytes(
         ["Sl No", "Name of Person", "Father's Name", "Date of Birth", "Mobile No", "List"],
         [
-            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Blue"],
+            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Grey"],
             [2, "Person 2", "Father 2", "01/01/1990", "9447281302", "Black"],
             # Blank reads as Black, the stricter list.
             [3, "Person 3", "Father 3", "01/01/1990", "9447281303", None],
@@ -181,12 +194,12 @@ def test_a_pair_says_which_classified_list_it_matched(client):
     pairs = _queue(client)["pairs"]
     same = {p["blacklist_name"]: p for p in pairs if p["admission_name"] == p["blacklist_name"]}
     assert {name: p["list_type"] for name, p in same.items()} == {
-        "Person 1": "blue",
+        "Person 1": "grey",
         "Person 2": "black",
         "Person 3": "black",
     }
     detail = client.get(f"{PAIRS}/{same['Person 1']['pair_key']}").json()
-    assert detail["list_type"] == "blue"
+    assert detail["list_type"] == "grey"
 
 
 def test_a_pair_shows_the_classified_listing_details(client):
@@ -201,7 +214,7 @@ def test_a_pair_shows_the_classified_listing_details(client):
          "SPOC reference", "Created By", "Created Date", "Last Modified By",
          "Last Modified Date", "Reason", "Comments", "Campus"],
         [
-            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Blue",
+            [1, "Person 1", "Father 1", "01/01/1990", "9447281301", "Grey",
              4417.0, "A. Owner", dt.datetime(2026, 3, 1), "B. Owner",
              dt.datetime(2026, 4, 2, 15, 30), "Fee default", "Cleared in part", "Bengaluru"],
             [2, "Person 2", "Father 2", "01/01/1990", "9447281302", "Black",
@@ -219,7 +232,7 @@ def test_a_pair_shows_the_classified_listing_details(client):
     pairs = _queue(client)["pairs"]
     same = {p["blacklist_name"]: p for p in pairs if p["admission_name"] == p["blacklist_name"]}
     detail = client.get(f"{PAIRS}/{same['Person 1']['pair_key']}").json()
-    assert detail["list_type"] == "blue"
+    assert detail["list_type"] == "grey"
     assert detail["listing"] == {
         "spoc_reference": "4417",
         "created_by": "A. Owner",
@@ -454,7 +467,7 @@ def test_results_list_reviewed_applicants_one_row_each(client):
     # Fail the first match, pass the rest; the first gets a note, then a newer one.
     for index, pair in enumerate(pairs):
         verdict = "match" if index == 0 else "not_match"
-        assert _decide(client, pair["pair_key"], verdict, "first look" if index == 0 else None).status_code == 200
+        assert _decide(client, pair["pair_key"], verdict, "first look" if index == 0 else "different person").status_code == 200
     assert _decide(client, pairs[0]["pair_key"], "match", "same DOB and mobile").status_code == 200
 
     response = client.get("/api/review/results")
@@ -483,13 +496,15 @@ def test_results_list_reviewed_applicants_one_row_each(client):
     assert ("review.results", "ok") in audit_actions(client)
 
     # A date range keeps applicants finished in it, and drops No Match.
-    today = dt.date.today().isoformat()
+    from namematch import clock
+
+    today = clock.now().date().isoformat()  # the review day is the IST day
     ranged = client.get("/api/review/results", params={"from": today, "to": today})
     assert ranged.status_code == 200, ranged.text
     assert f"applicant_results_{today}_to_{today}.xlsx" in ranged.headers["content-disposition"]
     rows = list(load_workbook(io.BytesIO(ranged.content))["Applicants"].iter_rows(min_row=2, values_only=True))
     assert len(rows) == len({p["applicant_key"] for p in pairs})
-    assert {row[7] for row in rows} == {today}
+    assert {row[8] for row in rows} == {today}  # Reviewed on
 
     tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
     assert client.get("/api/review/results", params={"from": tomorrow}).status_code == 404
@@ -742,7 +757,7 @@ def test_an_empty_queue_before_any_run(client):
     login(client, ADMISSION)
     assert _queue(client) == {
         "run_id": None, "latest_run_id": None, "total": 0, "decided": 0,
-        "resume_position": 1, "pairs": [], "unmatched": [],
+        "resume_position": 1, "pairs": [], "unmatched": [], "classified_lost": [],
     }
 
 

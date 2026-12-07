@@ -57,6 +57,9 @@ def _pair_of(client, admission_id: str, blacklist_name: str) -> dict:
 
 
 def _decide(client, key: str, verdict: str, notes: str | None = None):
+    # A Pass needs a note; these tests are not about that rule.
+    if notes is None and verdict == "not_match":
+        notes = "Different person"
     response = client.put(f"{PAIRS}/{key}/decision", json={"verdict": verdict, "notes": notes})
     assert response.status_code == 200, response.text
 

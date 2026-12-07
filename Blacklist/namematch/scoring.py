@@ -397,9 +397,11 @@ class PairScore:
 
 
 def _bucket_for(total: float, cfg: MatchConfig) -> str:
-    if total >= cfg.buckets.strong:
+    # High and Medium start strictly above their cut-off: 75 itself is Medium,
+    # 50 itself is Low. Low includes its floor.
+    if total > cfg.buckets.strong:
         return "strong"
-    if total >= cfg.buckets.medium:
+    if total > cfg.buckets.medium:
         return "medium"
     if total >= cfg.buckets.low:
         return "low"

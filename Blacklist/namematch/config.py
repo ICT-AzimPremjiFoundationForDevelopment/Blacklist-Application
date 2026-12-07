@@ -31,11 +31,13 @@ class Weights:
       they are worth about as much as the person's own name.
     """
 
-    name: float = 28.0
-    dob: float = 24.0
-    mobile: float = 20.0
-    father: float = 14.0
-    mother: float = 14.0
+    # Set 2026-11-30 at the Admission Team's request (was 28 / 24 / 20 / 14 / 14):
+    # date of birth leads, mobile and parents' names count for less.
+    name: float = 30.0
+    dob: float = 40.0
+    mobile: float = 10.0
+    father: float = 10.0
+    mother: float = 10.0
 
     def total(self) -> float:
         return self.name + self.dob + self.mobile + self.father + self.mother
@@ -46,12 +48,16 @@ class Weights:
 
 @dataclass
 class Buckets:
-    """Lower bound of each bucket. Anything under `low` is persisted but not
-    exported for review."""
+    """Where each bucket starts. High (strong) is a score ABOVE `strong`,
+    Medium one above `medium` up to `strong`, Low one from `low` up to
+    `medium`. Anything under `low` is persisted but not exported for review.
 
-    strong: float = 85.0
-    medium: float = 60.0
-    low: float = 45.0
+    High > 75, Medium > 50 to 75, Low 30 to 50 (set 2026-12-02 at the
+    Admission Team's request; was Medium > 60, Low 45 to 60)."""
+
+    strong: float = 75.0
+    medium: float = 50.0
+    low: float = 30.0
 
 
 @dataclass
@@ -119,9 +125,10 @@ class MatchConfig:
     target_coverage: float = 0.60
     """Fraction of total field weight at which confidence reaches 1.0.
 
-    0.60 is set just under `name` + `dob` (0.52) plus a little, so a master
-    record carrying only a name and a date of birth can still reach `strong`
-    when both match exactly. Raise it if your master list is mostly complete
+    With the current weights `name` + `dob` is 0.70, above this, so a master
+    record carrying only a name and a date of birth is scored at full
+    confidence and can reach `strong` when both match exactly; records without
+    a DOB are the ones held back. Raise it if your master list is mostly complete
     and you want sparse records held back; lower it if the list is very sparse
     and everything is otherwise piling up in `medium`."""
 

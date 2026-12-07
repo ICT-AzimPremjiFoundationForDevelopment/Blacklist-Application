@@ -19,6 +19,8 @@ import { FEATURE_BULK_PASS_BLACKLIST } from "../features";
 import { NO_MATCH_LABEL, groupByApplicant, isComplete } from "./applicants";
 import type { ApplicantGroup } from "./applicants";
 import type {
+  ClassifiedChange,
+  ClassifiedLost,
   CycleSummary,
   Decision,
   FieldCompare,
@@ -122,7 +124,7 @@ function mobile(r: () => number): string {
 
 interface Seeded {
   summary: PairSummary;
-  detail: Omit<PairDetail, "decision" | "history" | "verdict" | "previous">;
+  detail: Omit<PairDetail, "decision" | "decision_version" | "history" | "verdict" | "previous">;
 }
 
 /** Listing details for a mock classified record; every fifth has none. */
@@ -242,14 +244,11 @@ function buildPairs(): Seeded[] {
       const motherSim = 0.5 + r() * 0.5;
       let nameSim = 0.45 + r() * 0.55;
 
-      // Base weights, and how much of each was earned as a fraction. Weights
-      // are redistributed over the fields actually present, which is why a
-      // real row can read "33.1 / 28": in the project's own Vipin/viipin
-      // pair only name and mobile were comparable, so name's effective weight
-      // was 28/48*100 = 58.3, and 33.14 of that was earned. The pair's total
-      // is then just the sum of the field scores -- 33.14 + 22.36 = 55.5,
-      // exactly as the engine recorded it.
-      const base = { name: 28, father: 14, mother: 14, dob: 24, mobile: 20 };
+      // Base weights (namematch/config.py), and how much of each was earned
+      // as a fraction. Weights are redistributed over the fields actually
+      // present: in the project's own Vipin/viipin pair only name and mobile
+      // were comparable, so name's effective weight is 30/40*100 = 75.
+      const base = { name: 30, father: 10, mother: 10, dob: 40, mobile: 10 };
       const present = {
         name: true,
         father: Boolean(fatherA && fatherB),
@@ -318,16 +317,16 @@ function buildPairs(): Seeded[] {
       const sumOf = (set: FieldCompare[]) =>
         set.reduce((sum, f) => sum + (f.score ?? 0), 0);
 
-      // A pair scoring below the low threshold of 45 would have been dropped
+      // A pair scoring below the low threshold of 30 would have been dropped
       // by the engine and never reach a review queue, so lift the name
       // agreement until it would have been surfaced.
-      while (sumOf(buildFields()) < 45.5 && nameSim < 1) {
+      while (sumOf(buildFields()) < 30.5 && nameSim < 1) {
         nameSim = Math.min(1, nameSim + 0.02);
       }
 
       const finalFields = buildFields();
       const total = Number(sumOf(finalFields).toFixed(2));
-      const bucket = total >= 85 ? "strong" : total >= 60 ? "medium" : "low";
+      const bucket = total > 75 ? "strong" : total > 50 ? "medium" : "low";
 
       const contradictions = finalFields
         .filter((f) => f.contradicts)
@@ -340,9 +339,9 @@ function buildPairs(): Seeded[] {
       }
       if (coverage < 0.5) flags.push("low_coverage");
 
-      // Every fourth pair from the Blue list. From position, not from r(), so
+      // Every fourth pair from the Grey list. From position, not from r(), so
       // the rest of the generated data stays as it was.
-      const listType: ListType = position % 4 === 0 ? "blue" : "black";
+      const listType: ListType = position % 4 === 0 ? "grey" : "black";
 
       out.push({
         summary: {
@@ -368,6 +367,8 @@ function buildPairs(): Seeded[] {
           blacklist_name: blacklistName,
           list_type: listType,
           coverage: Number(coverage.toFixed(2)),
+          // The engine's factor (target coverage 0.60, gamma 0.5).
+          confidence: Number(Math.min(1, Math.sqrt(coverage / 0.6)).toFixed(4)),
           rank: 1,
           // finalFields, not an earlier build: the name agreement is raised
           // until the pair clears the low threshold, and pushing the
@@ -412,29 +413,31 @@ function buildPairs(): Seeded[] {
   real.summary.admission_name = "Vipin Vijayan";
   real.summary.blacklist_name = "viipin";
   real.summary.bucket = "low";
-  real.summary.total = 55.5;
+  real.summary.total = 51.85;
   Object.assign(real.detail, {
     admission_name: "Vipin Vijayan",
     blacklist_name: "viipin",
     bucket: "low",
-    total: 55.5,
-    coverage: 0.48,
+    total: 51.85,
+    coverage: 0.4,
+    confidence: 0.8165,
     admission_key: "U01080",
     admission_row: 2002,
     blacklist_key: "1",
     blacklist_row: 2,
     contradictions: [],
     flags: ["dob_missing", "father_missing", "mother_missing"],
-    // Scores and weights exactly as the engine recorded them. Only name and
-    // mobile were comparable, so the 48 points of base weight they carry are
-    // redistributed to 100: name 28/48*100 = 58.33, mobile 20/48*100 = 41.67.
-    // 33.14 + 22.36 = 55.50, which is the pair's total.
+    // Scores and weights as the engine computes them with the current
+    // weights. Only name and mobile were comparable, so the 40 points of base
+    // weight they carry are redistributed to 100: name 30/40*100 = 75, mobile
+    // 10/40*100 = 25. Coverage 40% is under 60%, so each field's points are
+    // scaled by sqrt(0.40/0.60) = 0.8165. 39.60 + 12.25 = 51.85, the total.
     fields: [
-      { field: "name", admission: "Vipin Vijayan", blacklist: "viipin", score: 33.14, weight: 58.33, tier: null, contradicts: false },
-      { field: "father", admission: "Vijayan", blacklist: null, score: 0, weight: 14, tier: null, contradicts: false },
-      { field: "mother", admission: null, blacklist: null, score: 0, weight: 14, tier: null, contradicts: false },
-      { field: "dob", admission: null, blacklist: null, score: 0, weight: 24, tier: "missing", contradicts: false },
-      { field: "mobile", admission: "9447281376", blacklist: "9447281375", score: 22.36, weight: 41.67, tier: "typo", contradicts: false },
+      { field: "name", admission: "Vipin Vijayan", blacklist: "viipin", score: 39.6, weight: 75, tier: null, contradicts: false },
+      { field: "father", admission: "Vijayan", blacklist: null, score: 0, weight: 10, tier: null, contradicts: false },
+      { field: "mother", admission: null, blacklist: null, score: 0, weight: 10, tier: null, contradicts: false },
+      { field: "dob", admission: null, blacklist: null, score: 0, weight: 40, tier: "missing", contradicts: false },
+      { field: "mobile", admission: "9447281376", blacklist: "9447281375", score: 12.25, weight: 25, tier: "typo", contradicts: false },
     ] satisfies FieldCompare[],
   });
 
@@ -507,6 +510,69 @@ const PREVIOUS = new Map<string, PreviousVersion>();
   }
 }
 const BY_KEY = new Map(PAIRS.map((p) => [p.summary.pair_key, p]));
+
+// Classified entries that changed after a decision, as the server reports
+// them: one changed field, one move between lists, one entry removed. The
+// mock clears an alert once the match is decided again in this browser.
+const EARLIER_DECISION: Decision = {
+  verdict: "match",
+  reviewer: "Anitha R.",
+  reviewer_email: "anitha@example.org",
+  decided_at: "2026-10-02T10:15:00+05:30",
+  notes: "Same date of birth and mobile",
+};
+const CLASSIFIED = new Map<string, Omit<ClassifiedChange, "needs_recheck">>();
+{
+  const [fieldPair, listPair] = PAIRS.filter((p) => p.summary.bucket === "strong").slice(2, 4);
+  if (fieldPair) {
+    CLASSIFIED.set(fieldPair.summary.pair_key, {
+      kind: "fields",
+      fields: [{ field: "mobile", before: "9447281376", after: "9447281399" }],
+      list_type_before: fieldPair.summary.list_type,
+      list_type_after: fieldPair.summary.list_type,
+      earlier: EARLIER_DECISION,
+      changed_in_run: Math.max(...PAIRS.map((p) => p.summary.run_id)),
+    });
+  }
+  if (listPair) {
+    CLASSIFIED.set(listPair.summary.pair_key, {
+      kind: "list",
+      fields: [],
+      list_type_before: listPair.summary.list_type === "black" ? "grey" : "black",
+      list_type_after: listPair.summary.list_type,
+      earlier: { ...EARLIER_DECISION, verdict: "policy", notes: "Refer to admissions committee" },
+      changed_in_run: Math.max(...PAIRS.map((p) => p.summary.run_id)),
+    });
+  }
+}
+const CLASSIFIED_LOST: ClassifiedLost[] = UNMATCHED.slice(0, 1)
+  .filter((u) => u.admission_key)
+  .map((u) => ({
+    applicant_key: u.applicant_key,
+    blacklist_key: "188",
+    blacklist_name: u.admission_name,
+    list_type: "black",
+    reason: "removed",
+    fields: [],
+    list_type_after: null,
+    earlier: EARLIER_DECISION,
+  }));
+
+/**
+ * The fixture's earlier decisions were made before any review round started
+ * in this browser. As on the server, a new round leaves them behind: no
+ * classified-change alerts, and no earlier-version outcomes, after one.
+ */
+function earlierRoundOnly(): boolean {
+  return Boolean(store.cycle);
+}
+
+/** The alert on a match: needs a new decision until one is made in the mock. */
+function classifiedChange(key: string): ClassifiedChange | null {
+  const change = CLASSIFIED.get(key);
+  if (!change || earlierRoundOnly()) return null;
+  return { ...change, needs_recheck: !(store.decisions[key]?.length) };
+}
 
 /** Counted from the pairs, so the Runs screen agrees with the queue. */
 function bucketCountsFor(runId: number) {
@@ -615,6 +681,7 @@ const JOBS: Job[] = [
     progress_total: 640,
     error: null,
     created_at: "2026-10-01T08:40:00Z",
+    created_by_name: "Anitha R.",
     started_at: "2026-10-01T08:40:02Z",
     finished_at: "2026-10-01T08:41:03Z",
   },
@@ -647,6 +714,10 @@ function queue(runId: number | null): ReviewQueue {
       ...p.summary,
       verdict: current(p.summary.pair_key)?.verdict ?? null,
       change: changeOf(p.summary.run_id, PREVIOUS.has(p.summary.pair_key)),
+      classified_change: (() => {
+        const change = classifiedChange(p.summary.pair_key);
+        return change && { kind: change.kind, needs_recheck: change.needs_recheck };
+      })(),
     }));
 
   const outstanding = pairs.find((p) => p.verdict === null);
@@ -664,6 +735,7 @@ function queue(runId: number | null): ReviewQueue {
       ...u,
       change: changeOf(u.run_id, false),
     })),
+    classified_lost: runId === null && !earlierRoundOnly() ? CLASSIFIED_LOST : [],
   };
 }
 
@@ -879,8 +951,8 @@ export async function mockFetch(
       return json(
         {
           detail:
-            "no blacklist version is active. A Blacklist Owner has to upload " +
-            "the classified file before applicant lists can be scored.",
+            "No classified list is available. The Classified List Owner must " +
+            "upload one before screening can start.",
         },
         409,
       );
@@ -893,7 +965,7 @@ export async function mockFetch(
     );
     if (open) {
       return json(
-        { detail: `this file is already queued against the active blacklist as job ${open.job_id}` },
+        { detail: "Screening has already started for this file." },
         409,
       );
     }
@@ -907,6 +979,7 @@ export async function mockFetch(
       progress_total: file.row_count ?? 500,
       error: null,
       created_at: new Date().toISOString(),
+      created_by_name: store.session?.display_name ?? store.session?.email ?? null,
       started_at: null,
       finished_at: null,
     };
@@ -920,7 +993,9 @@ export async function mockFetch(
 
   if (path === "/api/jobs") {
     for (const job of JOBS) advanceJob(job);
-    return json(JOBS);
+    // Only the current review cycle's, as on the server.
+    const since = store.cycle?.started_at;
+    return json(since ? JOBS.filter((j) => j.created_at >= since) : JOBS);
   }
 
   const runMatch = /^\/api\/runs\/(\d+)$/.exec(path ?? "");
@@ -952,7 +1027,7 @@ export async function mockFetch(
         kind === "export"
           ? decision === null
           : kind === "confirmed"
-            ? decision?.verdict === "match"
+            ? decision?.verdict === "match" || decision?.verdict === "policy"
             : decision !== null,
       );
 
@@ -1022,6 +1097,7 @@ export async function mockFetch(
     const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const rows = groups.map((g) => {
       const failed = g.pairs.filter((p) => p.verdict === "match").length;
+      const policy = g.pairs.filter((p) => p.verdict === "policy").length;
       // The newest note across this applicant's matches. Mock timestamps all
       // come from this one writer, so they sort as time.
       const notes = g.pairs
@@ -1029,13 +1105,14 @@ export async function mockFetch(
         .filter((d): d is Decision => !!d?.notes)
         .sort((a, b) => (a.decided_at ?? "").localeCompare(b.decided_at ?? ""));
       const comments = g.unmatched ? NO_MATCH_LABEL : (notes.at(-1)?.notes ?? "");
-      return [g.admission_name, failed ? "Fail" : "Pass", comments, g.pairs.length, failed, g.unmatched ? "" : reviewedOn(g)]
+      const outcome = failed ? "Fail" : policy ? "Proceed as per policy" : "Pass";
+      return [g.admission_name, outcome, comments, g.pairs.length, failed, policy, g.unmatched ? "" : reviewedOn(g)]
         .map(escape)
         .join(",");
     });
     return new Response(
       [
-        ["Applicant", "Review Outcome", "Comments", "Matches", "Failed matches", "Reviewed on"].join(","),
+        ["Applicant", "Review Outcome", "Comments", "Matches", "Failed matches", "Proceed as per policy matches", "Reviewed on"].join(","),
         ...rows,
       ].join("\r\n"),
       {
@@ -1055,7 +1132,7 @@ export async function mockFetch(
     if (method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}")) as { reason?: string };
       if (!body.reason?.trim()) {
-        return json({ detail: "a reason is required to start a new review cycle" }, 422);
+        return json({ detail: "Enter a reason to start a new review round." }, 422);
       }
       store.decisions = {};
       store.cycle = {
@@ -1071,7 +1148,7 @@ export async function mockFetch(
     for (const p of all.pairs) {
       byApplicant.set(p.applicant_key, [...(byApplicant.get(p.applicant_key) ?? []), p.verdict]);
     }
-    const done = (v: Verdict | null) => v === "match" || v === "not_match";
+    const done = (v: Verdict | null) => v === "match" || v === "not_match" || v === "policy";
     const reviewed = [...byApplicant.values()].filter((vs) => vs.every(done)).length;
     const summary: CycleSummary = {
       cycle: store.cycle ?? null,
@@ -1107,9 +1184,12 @@ export async function mockFetch(
       ...seeded.detail,
       verdict: current(seeded.summary.pair_key)?.verdict ?? null,
       decision: all.length ? all[all.length - 1]! : null,
+      // The mock's version: how many decisions this pair has had.
+      decision_version: all.length,
       // Newest first, current one excluded: these are the superseded ones.
       history: all.slice(0, -1).reverse(),
-      previous: PREVIOUS.get(seeded.summary.pair_key) ?? null,
+      previous: earlierRoundOnly() ? null : (PREVIOUS.get(seeded.summary.pair_key) ?? null),
+      classified_change: classifiedChange(seeded.summary.pair_key),
     };
     return json(detail);
   }
@@ -1123,9 +1203,78 @@ export async function mockFetch(
     const body = JSON.parse(String(init.body ?? "{}")) as {
       verdict: Verdict;
       notes?: string | null;
+      expected_version?: number;
     };
-    if (!["match", "not_match", "unsure"].includes(body.verdict)) {
+    if (!["match", "not_match", "unsure", "policy"].includes(body.verdict)) {
       return json({ detail: `unknown verdict ${body.verdict}` }, 422);
+    }
+
+    // Same rule as the server: refused if someone decided since the screen
+    // loaded, unless it is this reviewer's identical decision (a retry).
+    const history = store.decisions[key] ?? [];
+    const latest = history[history.length - 1] ?? null;
+    const sameAgain =
+      latest !== null &&
+      latest.reviewer_email === store.session.email &&
+      latest.verdict === body.verdict &&
+      (latest.notes ?? null) === (body.notes?.trim() || null);
+    if (
+      body.expected_version !== undefined &&
+      body.expected_version !== history.length &&
+      !sameAgain
+    ) {
+      return json(
+        {
+          detail: {
+            code: "decision_changed",
+            message: "Not saved: someone else recorded a decision on this match after you opened it.",
+            current: latest,
+            current_version: history.length,
+          },
+        },
+        409,
+      );
+    }
+
+    // Same rules as the server: Proceed as per policy is for Greylist only,
+    // and Pass (or Greylist Proceed as per policy) needs a note.
+    const listType = BY_KEY.get(key)!.summary.list_type;
+    if (body.verdict === "policy" && listType !== "grey") {
+      return json(
+        { detail: "Proceed as per policy is only for Greylist matches. Choose Pass or Fail." },
+        422,
+      );
+    }
+    if (
+      !body.notes?.trim() &&
+      (body.verdict === "not_match" || (listType === "grey" && body.verdict === "policy"))
+    ) {
+      const label = body.verdict === "not_match" ? "Pass" : "Proceed as per policy";
+      return json({ detail: `Add a note to explain why you chose ${label}.` }, 422);
+    }
+
+    // Same rule as the server: a second Fail for one applicant needs a note.
+    const isMatch = (v?: Verdict | null) => v === "match" || v === "policy";
+    if (isMatch(body.verdict) && !body.notes?.trim()) {
+      const applicant = BY_KEY.get(key)!.summary.applicant_key;
+      const others = PAIRS.filter(
+        (p) =>
+          p.summary.applicant_key === applicant &&
+          p.summary.pair_key !== key &&
+          isMatch(current(p.summary.pair_key)?.verdict),
+      );
+      if (others.length) {
+        return json(
+          {
+            detail:
+              `This applicant is already marked as a match for ` +
+              `${others.map((p) => p.summary.blacklist_name).join(", ")}. Add a note to ` +
+              `mark a second match, for example if both entries are the same student ` +
+              `listed twice.`,
+          },
+          422,
+        );
+      }
     }
 
     const decision: Decision = {
@@ -1156,7 +1305,7 @@ export async function mockFetch(
       if (!seeded) skipped[key] = "not_found";
       else if (seeded.summary.bucket !== "low") skipped[key] = "not_low";
       // The mock stands in for the server's flag with the client's.
-      else if (seeded.summary.list_type !== "blue" && !FEATURE_BULK_PASS_BLACKLIST)
+      else if (seeded.summary.list_type !== "grey" && !FEATURE_BULK_PASS_BLACKLIST)
         skipped[key] = "blacklist";
       else if (current(key)) skipped[key] = "decided";
       else {
@@ -1189,6 +1338,25 @@ if (import.meta.env.VITE_API_MOCK === "1") {
 }
 
 /** Used by the dev tools panel to make the fixture state easy to reset. */
+/**
+ * Demo of two reviewers clashing: a colleague records Fail on a match behind
+ * this reviewer's back. Deciding it now shows the clash.
+ */
+export function mockColleagueDecides(pairKey: string | null): string | null {
+  if (!pairKey || !BY_KEY.has(pairKey)) return null;
+  const lastOpenedPair = pairKey;
+  const decision: Decision = {
+    verdict: "match",
+    reviewer: "A colleague",
+    reviewer_email: "colleague@example.org",
+    decided_at: new Date().toISOString(),
+    notes: "Same mother and mobile number as the listed student.",
+  };
+  store.decisions[lastOpenedPair] = [...(store.decisions[lastOpenedPair] ?? []), decision];
+  save(store);
+  return lastOpenedPair;
+}
+
 export function resetMock() {
   store = { session: store.session, decisions: {} };
   save(store);

@@ -36,6 +36,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
+from namematch import clock
 from namematch import db as engine
 from namematch.normalise import LISTING_KEYS
 
@@ -44,9 +45,31 @@ from ..deps import AdmissionTeam, Config, Db
 
 router = APIRouter(prefix="/api/review", tags=["review"])
 
-VERDICTS = ("match", "not_match", "unsure")
+VERDICTS = ("match", "not_match", "unsure", "policy")
+# Outcomes that say the applicant IS the classified entry: Fail, and Proceed as
+# per policy (a match whose decision is taken outside the application).
+MATCHING = ("match", "policy")
 FIELDS = ("name", "father", "mother", "dob", "mobile")
 MAX_NOTES = 2000
+
+
+def _rule_problem(verdict: str, notes: str | None, list_type: str | None) -> str | None:
+    """The decision rules that depend on which classified list matched.
+
+    Proceed as per policy is for Greylist matches only: a Blacklist match is
+    a Pass or a Fail. A Pass always needs a note saying why, and so does a
+    Greylist Proceed as per policy; a Fail never does (a second match for one
+    applicant has its own rule, below). Bulk Pass on Low matches is exempt --
+    it records its own note. The screen applies the same rules
+    (web/src/api/types.ts).
+    """
+    grey = list_type == "grey"
+    if verdict == "policy" and not grey:
+        return "Proceed as per policy is only for Greylist matches. Choose Pass or Fail."
+    if notes is None and (verdict == "not_match" or (grey and verdict == "policy")):
+        label = "Pass" if verdict == "not_match" else "Proceed as per policy"
+        return f"Add a note to explain why you chose {label}."
+    return None
 _KEY = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -138,7 +161,7 @@ def _summary(position: int, row) -> dict:
         "total": round(row["total"] or 0, 2),
         "admission_name": row["new_name"] or "",
         "blacklist_name": row["list_name"] or "",
-        # Which classified list the matched record is on: "black" or "blue".
+        # Which classified list the matched record is on: "black" or "grey".
         "list_type": row["list_type"],
         "verdict": row["verdict"],
     }
@@ -256,6 +279,198 @@ def _previous(
     }
 
 
+# ---------------------------------------------------------------------------
+# Classified entry changes
+# ---------------------------------------------------------------------------
+#
+# A reviewer decided a match; later the classified entry behind it changed --
+# a comparison field, or a move between the Greylist and the Blacklist -- and
+# the applicant was screened again. A changed field gives the pair a new key,
+# so the new match arrives undecided with no link to the earlier decision; a
+# move between lists keeps the key, so the earlier decision carries over
+# without anyone looking again. Both are found here, by following the
+# applicant (admission ID) and the classified entry (its classified ID) from
+# one screening to the next, and shown to the reviewer as an alert. Nothing
+# here changes a decision.
+
+_FIELD_COLUMNS = {name: f"list_{name}" for name in FIELDS}
+
+
+def _version(row) -> tuple:
+    return (row["list_identity"], row["list_type"])
+
+
+def _decided_before(entry, run_id: int) -> bool:
+    """Whether a recorded outcome predates screening `run_id`.
+
+    Ordered by the run the match was in when it was decided, not by clock
+    time: two events in the same second would otherwise be unordered. An
+    outcome with no run (an imported workbook's) counts as earlier, so an
+    alert errs towards asking for another look."""
+    return entry["run_id"] is None or int(entry["run_id"]) < run_id
+
+
+def _field_changes(old, new) -> list[dict]:
+    out = []
+    for name, column in _FIELD_COLUMNS.items():
+        before = (old[column] or "").strip() or None
+        after = (new[column] or "").strip() or None
+        if before != after:
+            out.append({"field": name, "before": before, "after": after})
+    return out
+
+
+def _earlier_outcome(conn: Connection, pair_key: str, since: int, until: int) -> dict | None:
+    """The outcome on `pair_key` that stood before screening `until`, the one
+    that brought the change: what the reviewer decided about the earlier
+    version. None if nothing was decided before it."""
+    for entry in engine.decision_history(conn, pair_key, since):
+        if _decided_before(entry, until):
+            return _decision(entry)
+    return None
+
+
+def _entry_alerts(db, conn: Connection, current_rows, applicant_ids, admission_id=None):
+    """(changes, lost).
+
+    changes: pair_key -> what changed on the classified entry since a decision
+    was made against an earlier version of it, for each current match that has
+    such an earlier decision. `needs_recheck` while the match has no decision
+    made after the change.
+
+    lost: earlier decisions whose classified entry has since been removed from
+    the classified list, or changed so that it no longer matches the
+    applicant. Only for applicants in `applicant_ids` -- those still in the
+    applicant file.
+    """
+    visible = engine_db.visible_run_ids(db)
+    if not visible:
+        return {}, []
+    since = engine_db.history_floor(db)
+    decided = engine.decided_pairs_by_entry(conn, visible, admission_id)
+    if not decided:
+        return {}, []
+    by_entry: dict[tuple[str, str], list] = {}
+    for row in decided:
+        by_entry.setdefault((row["new_key"], row["list_key"]), []).append(row)
+
+    changes: dict[str, dict] = {}
+    current_entries: set[tuple[str, str]] = set()
+    for row in current_rows:
+        applicant, entry = row["new_key"], row["list_key"]
+        if not applicant or not entry:
+            continue
+        current_entries.add((applicant, entry))
+        history = by_entry.get((applicant, entry), [])
+        now = _version(row)
+        older = [r for r in history if r["run_id"] < row["run_id"] and _version(r) != now]
+        if not older:
+            continue
+        earlier = older[-1]
+        # The screening that brought the current version in: the first after
+        # the earlier version that already had it (the match may have been
+        # carried through later screenings since).
+        change_run = min(
+            (r["run_id"] for r in history
+             if r["run_id"] > earlier["run_id"] and _version(r) == now),
+            default=row["run_id"],
+        )
+        outcome = _earlier_outcome(conn, earlier["pair_key"], since, change_run)
+        if outcome is None:
+            continue  # nothing was decided before the change: nothing to alert
+        fields = _field_changes(earlier, row)
+        moved = earlier["list_type"] != row["list_type"]
+        if not fields and not moved:
+            continue
+        current_history = (
+            engine.decision_history(conn, row["pair_key"], since) if row["verdict"] else []
+        )
+        changes[row["pair_key"]] = {
+            "kind": "both" if fields and moved else "list" if moved else "fields",
+            "fields": fields,
+            "list_type_before": earlier["list_type"],
+            "list_type_after": row["list_type"],
+            "earlier": outcome,
+            "changed_in_run": change_run,
+            # Until someone decides this match again, after the change.
+            "needs_recheck": not current_history
+            or _decided_before(current_history[0], change_run),
+        }
+
+    lost: list[dict] = []
+    latest = max(visible)
+    entries_now = engine.list_entries_of_run(conn, latest)
+    for (applicant, entry), history in by_entry.items():
+        if applicant not in applicant_ids or (applicant, entry) in current_entries:
+            continue
+        earlier = history[-1]
+        now = entries_now.get(entry)
+        if now is not None and _version(now) == _version(earlier):
+            # The entry is as it was: the applicant's own details changed, and
+            # the earlier-version panel says so.
+            continue
+        outcome = _earlier_outcome(conn, earlier["pair_key"], since, latest + 1)
+        if outcome is None:
+            continue
+        lost.append(
+            {
+                "applicant_key": applicant,
+                "blacklist_key": entry,
+                "blacklist_name": earlier["list_name"] or "",
+                "list_type": earlier["list_type"],
+                "reason": "removed" if now is None else "no_longer_matches",
+                "fields": [] if now is None else _field_changes(earlier, now),
+                "list_type_after": None if now is None else now["list_type"],
+                "earlier": outcome,
+            }
+        )
+    lost.sort(key=lambda item: (item["applicant_key"], item["blacklist_key"]))
+    return changes, lost
+
+
+def _change_summary(change: dict | None) -> dict | None:
+    if change is None:
+        return None
+    return {"kind": change["kind"], "needs_recheck": change["needs_recheck"]}
+
+
+_LIST_TEXT = {"black": "Blacklist", "grey": "Greylist"}
+_FIELD_TEXT = {
+    "name": "Name", "father": "Father", "mother": "Mother", "dob": "Date of birth",
+    "mobile": "Mobile",
+}
+
+
+def _change_text(change: dict) -> str:
+    """One line for the results file: what changed, and the earlier decision."""
+    parts = []
+    before, after = change.get("list_type_before"), change.get("list_type_after")
+    if after and before and after != before:
+        parts.append(f"{_LIST_TEXT.get(before, before)} -> {_LIST_TEXT.get(after, after)}")
+    for item in change.get("fields", []):
+        parts.append(
+            f"{_FIELD_TEXT[item['field']]}: {item['before'] or '-'} -> {item['after'] or '-'}"
+        )
+    earlier = change["earlier"]
+    who = earlier["reviewer"] or earlier["reviewer_email"] or "unknown reviewer"
+    parts.append(
+        f"earlier decision {_VERDICT_TEXT.get(earlier['verdict'], earlier['verdict'])}"
+        f" by {who} on {earlier['decided_at']}"
+    )
+    return "; ".join(parts)
+
+
+def _lost_text(item: dict) -> str:
+    what = (
+        "was removed from the classified list" if item["reason"] == "removed"
+        else "changed and no longer matches"
+    )
+    name = item["blacklist_name"] or item["blacklist_key"]
+    return f"Entry {name} {what}; " + _change_text(
+        {**item, "list_type_before": item["list_type"]}
+    )
+
+
 def _split(value: str | None) -> list[str]:
     return [part for part in (value or "").split(",") if part]
 
@@ -313,9 +528,16 @@ def _detail(db, conn: Connection, position: int, row) -> dict:
         conn, row["new_key"], row["new_record_id"], row["new_identity"], row,
         row["list_identity"], engine_db.visible_run_ids(db), since,
     )
+    change = None
+    if row["new_key"]:
+        changes, _ = _entry_alerts(db, conn, [row], set(), admission_id=row["new_key"])
+        change = changes.get(row["pair_key"])
     return {
         **_summary(position, row),
         "coverage": row["coverage"],
+        # The factor every field's points were multiplied by: below 1 when too
+        # little could be compared. Runs scored before it was recorded send null.
+        "confidence": json.loads(row["detail_json"] or "{}").get("confidence"),
         "rank": row["rank"],
         "fields": _fields(row, engine.run_weights(conn, row["run_id"])),
         "contradictions": _split(row["contradictions"]),
@@ -328,10 +550,16 @@ def _detail(db, conn: Connection, position: int, row) -> dict:
         # the file has no such column, or for runs scored before it was read.
         "listing": {key: row[f"list_{key}"] for key in LISTING_KEYS},
         "decision": _decision(history[0]) if history else None,
+        # Send back as expected_version when deciding: which outcome this
+        # screen showed (0: none), so a colleague's decision since is caught.
+        "decision_version": history[0]["history_id"] if history else 0,
         "history": [_decision(entry) for entry in history[1:]],
         # Earlier versions of this applicant, when their data has changed
         # since: context for the reviewer, never this pair's outcome.
         "previous": previous,
+        # The classified entry changed since a decision on an earlier version
+        # of it. Null when it did not, or nothing was decided before.
+        "classified_change": change,
     }
 
 
@@ -406,14 +634,21 @@ async def review_queue(
     run_ids = _run_ids(db, run_id)
     conn = engine_db.raw_conn(db, cfg.db_url)
     superseded = _superseded(db, conn)
+    current = list(_first_per_key(_positioned(db, conn, run_ids, superseded)))
     pairs = [
         {**_summary(position, row), "_admission_id": row["new_key"]}
-        for position, row in _first_per_key(_positioned(db, conn, run_ids, superseded))
+        for position, row in current
     ]
     outstanding = next((p for p in pairs if p["verdict"] is None), None)
     unmatched = _unmatched(
         db, conn, run_ids, {p["applicant_key"] for p in pairs}, superseded
     )
+    applicant_ids = {row["new_key"] for _, row in current if row["new_key"]} | {
+        a["admission_key"] for a in unmatched if a["admission_key"]
+    }
+    changes, lost = _entry_alerts(db, conn, [row for _, row in current], applicant_ids)
+    for pair in pairs:
+        pair["classified_change"] = _change_summary(changes.get(pair["pair_key"]))
     # An admission ID with a hidden older version was known before.
     returning = set(superseded.values())
     latest = max(engine_db.visible_run_ids(db), default=None)
@@ -441,6 +676,9 @@ async def review_queue(
         "latest_run_id": latest,
         "total": len(pairs),
         "decided": sum(1 for p in pairs if p["verdict"] is not None),
+        # Earlier decisions whose classified entry was removed, or changed so
+        # that it no longer matches: nothing left to decide, but worth knowing.
+        "classified_lost": lost,
         # The first outstanding pair; once all are decided, the last one, so
         # the reviewer lands on a real pair rather than an empty screen.
         "resume_position": (outstanding or (pairs[-1] if pairs else {})).get(
@@ -494,9 +732,14 @@ async def record_decision(
 ):
     verdict = payload.get("verdict")
     notes = payload.get("notes")
+    # The decision_version the reviewer's screen showed. Optional for other
+    # callers; the web app always sends it.
+    expected = payload.get("expected_version")
     problem = None
     if verdict not in VERDICTS:
         problem = f"unknown verdict {verdict!r}; expected one of: {', '.join(VERDICTS)}"
+    elif expected is not None and (isinstance(expected, bool) or not isinstance(expected, int)):
+        problem = "expected_version must be a whole number"
     elif notes is not None and not isinstance(notes, str):
         problem = "notes must be text or null"
     elif isinstance(notes, str) and len(notes.strip()) > MAX_NOTES:
@@ -522,6 +765,107 @@ async def record_decision(
         _not_found(db, request, principal, pair_key, "review.decide")
     position, row = found
 
+    # Saves on the same applicant go one at a time from here, so the checks
+    # below see a colleague's decision even one made a moment ago.
+    engine.lock_applicant(conn, row["new_record_id"])
+    since = engine_db.history_floor(db)
+    history = engine.decision_history(conn, pair_key, since)
+    latest = history[0] if history else None
+    current_version = latest["history_id"] if latest else 0
+    # Already on record exactly as sent, by this reviewer: a retried request
+    # whose first attempt landed. Not a clash; record_decision writes nothing.
+    already_saved = (
+        latest is not None
+        and latest["reviewer_email"] == principal.email
+        and latest["verdict"] == verdict
+        and (latest["notes"] or None) == notes
+    )
+    if expected is not None and expected != current_version and not already_saved:
+        audit.record(
+            db,
+            request,
+            action="review.decide",
+            principal=principal,
+            target_kind="pair",
+            target_id=pair_key,
+            outcome="denied",
+            reason="decided by someone else since the reviewer opened it",
+            verdict=verdict,
+            expected_version=expected,
+            current_version=current_version,
+        )
+        db.commit()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {
+                "code": "decision_changed",
+                "message": (
+                    "Not saved: someone else recorded a decision on this match "
+                    "after you opened it."
+                ),
+                # What is on record now, and the version to send to replace it.
+                "current": _decision(latest) if latest else None,
+                "current_version": current_version,
+            },
+        )
+    # Replacing a decision someone else made: allowed, because the screen
+    # showed it (or the reviewer chose "Replace" after a clash), but on record.
+    replaces_colleague = latest is not None and (
+        latest["reviewer_email"] != principal.email
+        if latest["reviewer_email"]
+        else latest["reviewer"] != (principal.display_name or principal.email)
+    )
+
+    problem = _rule_problem(verdict, notes, row["list_type"])
+    if problem:
+        audit.record(
+            db,
+            request,
+            action="review.decide",
+            principal=principal,
+            target_kind="pair",
+            target_id=pair_key,
+            outcome="error",
+            reason=problem,
+            verdict=verdict,
+            list_type=row["list_type"],
+        )
+        db.commit()
+        raise HTTPException(422, problem)
+
+    # One applicant is at most one person. A second Fail is right only when
+    # the classified list holds that person twice -- listed by two campuses,
+    # or with a typo -- so it needs a note saying so. The screen asks first;
+    # this holds the rule for any other caller.
+    if verdict in MATCHING and notes is None:
+        others = engine.other_fails(conn, row["new_record_id"], pair_key)
+        if others:
+            names = ", ".join(
+                f"{o['list_name'] or '(no name)'}: {_VERDICT_TEXT[o['verdict']]}" for o in others
+            )
+            problem = (
+                f"This applicant is already marked as a match for {names}. Add a "
+                f"note to mark a second match, for example if both entries are the "
+                f"same student listed twice."
+            )
+            audit.record(
+                db,
+                request,
+                action="review.decide",
+                principal=principal,
+                target_kind="pair",
+                target_id=pair_key,
+                outcome="error",
+                reason="second fail without a note",
+                other_fails=[o["pair_key"] for o in others],
+            )
+            db.commit()
+            raise HTTPException(422, problem)
+
+    recheck = False
+    if row["new_key"]:
+        changes, _ = _entry_alerts(db, conn, [row], set(), admission_id=row["new_key"])
+        recheck = bool(changes.get(pair_key, {}).get("needs_recheck"))
     stored, written = engine.record_decision(
         conn,
         pair_key,
@@ -531,7 +875,10 @@ async def record_decision(
         row["run_id"],
         reviewer_email=principal.email,
         source="web",
-        since=engine_db.history_floor(db),
+        since=since,
+        # Confirming an outcome after its classified entry changed is a new
+        # decision, even when it repeats the old one.
+        always_write=recheck,
     )
     audit.record(
         db,
@@ -541,11 +888,15 @@ async def record_decision(
         target_kind="pair",
         target_id=pair_key,
         verdict=verdict,
-        previous=row["verdict"],
+        previous=latest["verdict"] if latest else None,
         run_id=row["run_id"],
         queue_position=position,
         # A retried request repeating the current outcome changes nothing.
         unchanged=not written,
+        replaced_reviewer=(
+            (latest["reviewer_email"] or latest["reviewer"]) if replaces_colleague else None
+        ),
+        replaced_verdict=latest["verdict"] if replaces_colleague else None,
     )
     # One commit: the outcome and its audit row exist together or not at all.
     db.commit()
@@ -617,10 +968,15 @@ async def bulk_pass(
         if row["bucket"] != "low":
             skipped[key] = "not_low"
             continue
-        if row["list_type"] != "blue" and not cfg.bulk_pass_blacklist:
+        if row["list_type"] != "grey" and not cfg.bulk_pass_blacklist:
             skipped[key] = "blacklist"
             continue
         if row["verdict"] is not None:
+            skipped[key] = "decided"
+            continue
+        # A colleague may have decided it since the queue was read above.
+        engine.lock_applicant(conn, row["new_record_id"])
+        if engine.current_verdict(conn, key) is not None:
             skipped[key] = "decided"
             continue
         engine.record_decision(
@@ -654,8 +1010,9 @@ async def bulk_pass(
 # Results
 # ---------------------------------------------------------------------------
 
-_DECIDED = ("match", "not_match")
-_VERDICT_TEXT = {"not_match": "Pass", "match": "Fail"}
+_DECIDED = ("match", "not_match", "policy")
+POLICY = "Proceed as per policy"
+_VERDICT_TEXT = {"not_match": "Pass", "match": "Fail", "policy": POLICY}
 _BUCKET_TEXT = {"strong": "High", "medium": "Medium", "low": "Low"}
 NO_MATCH = "No Match- BL Check Passed"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -690,7 +1047,8 @@ def _decided_on(value) -> dt.date | None:
         return None
     text_value = str(value).strip()
     try:
-        return dt.datetime.fromisoformat(text_value).date()
+        # The IST day, whatever zone the text was written in.
+        return clock.local(dt.datetime.fromisoformat(text_value)).date()
     except ValueError:
         pass
     for fmt in _DATE_FORMATS:
@@ -719,11 +1077,42 @@ def _parse_day(value: str | None, name: str) -> dt.date | None:
         raise HTTPException(422, f"{name} must be a date as YYYY-MM-DD") from None
 
 
+def _reviewers(rows) -> str | None:
+    """Everyone who decided one of the applicant's matches, earliest first,
+    each once. The Matches sheet has who decided which match, and when."""
+    names: list[str] = []
+    for row in sorted(rows, key=lambda r: str(r["decided_at"] or "")):
+        name = row["reviewer"]
+        if name and name not in names:
+            names.append(name)
+    return ", ".join(names) or None
+
+
 def _results_workbook(
-    conn: Connection, applicants: list[dict], unmatched: list[dict]
+    conn: Connection,
+    applicants: list[dict],
+    unmatched: list[dict],
+    changes: dict[str, dict] | None = None,
+    lost: list[dict] | None = None,
 ) -> bytes:
     """Two sheets: one row per applicant with the final result, then one row
-    per match with the decision behind it."""
+    per match with the decision behind it.
+
+    `changes` (pair_key -> change) and `lost` describe classified entries that
+    changed after a decision on them; each applicant row says so, and each
+    match row says what changed."""
+    changes = changes or {}
+    lost_by: dict[str, list[str]] = {}
+    for item in lost or []:
+        lost_by.setdefault(item["applicant_key"], []).append(_lost_text(item))
+
+    def classified_note(admission_id, rows) -> str | None:
+        notes = [
+            f"Match {row['list_name'] or row['list_key']}: {_change_text(changes[row['pair_key']])}"
+            for row in rows if row["pair_key"] in changes
+        ]
+        notes += lost_by.get(admission_id, [])
+        return " | ".join(notes) or None
     from openpyxl import Workbook
     from openpyxl.styles import Font
 
@@ -732,37 +1121,45 @@ def _results_workbook(
     summary.title = "Applicants"
     summary.append(
         ["Applicant", "Applicant ID", "Applicant row", "Review Outcome", "Comments",
-         "Matches", "Failed matches", "Reviewed on"]
+         "Matches", "Failed matches", "Proceed as per policy matches", "Reviewed on",
+         "Reviewed by", "Classified entry changes"]
     )
     for applicant in applicants:
         rows = applicant["rows"]
         failed = sum(1 for r in rows if r["verdict"] == "match")
+        policy = sum(1 for r in rows if r["verdict"] == "policy")
+        # Fail is the stricter of the two match outcomes, so it wins.
+        outcome = "Fail" if failed else POLICY if policy else "Pass"
         first = rows[0]
         summary.append(
             [first["new_name"], first["new_key"], first["new_row"],
-             "Fail" if failed else "Pass", _latest_note(conn, rows), len(rows), failed,
-             applicant["reviewed_on"].isoformat() if applicant["reviewed_on"] else None]
+             outcome, _latest_note(conn, rows), len(rows), failed, policy,
+             applicant["reviewed_on"].isoformat() if applicant["reviewed_on"] else None,
+             _reviewers(rows), classified_note(first["new_key"], rows)]
         )
     for applicant in unmatched:
         # Nothing came close, so nothing to review: a Pass, and the comment
         # says why rather than leaving the cell blank.
         summary.append(
             [applicant["admission_name"], applicant["admission_key"],
-             applicant["admission_row"], "Pass", NO_MATCH, 0, 0, None]
+             applicant["admission_row"], "Pass", NO_MATCH, 0, 0, 0, None, None,
+             classified_note(applicant["admission_key"], [])]
         )
 
     matches = book.create_sheet("Matches")
     matches.append(
         ["Applicant", "Applicant ID", "Match", "Classified list name", "Classified ID",
-         "List", "Bucket", "Score", "Review Outcome", "Reviewer", "Decided at", "Comments"]
+         "List", "Bucket", "Score", "Review Outcome", "Reviewer", "Decided at", "Comments",
+         "Classified entry change"]
     )
     for applicant in applicants:
         for number, row in enumerate(applicant["rows"], start=1):
             matches.append(
                 [row["new_name"], row["new_key"], number, row["list_name"], row["list_key"],
-                 "Blue" if row["list_type"] == "blue" else "Black",
+                 "Grey" if row["list_type"] == "grey" else "Black",
                  _BUCKET_TEXT.get(row["bucket"], row["bucket"]), round(row["total"] or 0, 1),
-                 _VERDICT_TEXT[row["verdict"]], row["reviewer"], row["decided_at"], row["notes"]]
+                 _VERDICT_TEXT[row["verdict"]], row["reviewer"], row["decided_at"], row["notes"],
+                 _change_text(changes[row["pair_key"]]) if row["pair_key"] in changes else None]
             )
 
     for sheet in (summary, matches):
@@ -849,7 +1246,12 @@ async def applicant_results(
         db.commit()
         raise HTTPException(status.HTTP_404_NOT_FOUND, problem)
 
-    content = _results_workbook(conn, reviewed, unmatched)
+    current_rows = [row for a in by_applicant.values() for row in a["rows"]]
+    applicant_ids = {row["new_key"] for row in current_rows if row["new_key"]} | {
+        a["admission_key"] for a in unmatched if a["admission_key"]
+    }
+    changes, lost = _entry_alerts(db, conn, current_rows, applicant_ids)
+    content = _results_workbook(conn, reviewed, unmatched, changes, lost)
     audit.record(
         db, request, action="review.results", principal=principal,
         applicants=len(reviewed) + len(unmatched), not_yet_reviewed=open_count,

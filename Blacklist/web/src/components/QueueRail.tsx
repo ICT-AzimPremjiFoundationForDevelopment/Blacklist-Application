@@ -7,6 +7,7 @@ import {
   bestScore,
   filterKey,
   groupOutcome,
+  hasClassifiedAlert,
   isComplete,
   onList,
 } from "../api/applicants";
@@ -17,11 +18,12 @@ import type {
   ListFilter,
 } from "../api/applicants";
 import { BUCKET_LABEL } from "../api/types";
+import { isDecided } from "../api/types";
 import type { ListType } from "../api/types";
 
 const LIST_FILTER_LABEL: Record<ListType, string> = {
   black: "Match with Blacklist",
-  blue: "Match with Bluelist",
+  grey: "Match with Greylist",
 };
 
 /**
@@ -76,7 +78,7 @@ export const FILTER_LABEL: Record<Exclude<ApplicantFilter, "all">, string> = {
 /** Shorter text for the filter buttons, so they fit the rail; the full label is on hover. */
 const CHIP_LABEL: Record<Exclude<ApplicantFilter, "all">, string> = {
   ...BUCKET_LABEL,
-  none: "No Match",
+  none: "No matches",
 };
 
 /**
@@ -89,6 +91,7 @@ const CHIP_LABEL: Record<Exclude<ApplicantFilter, "all">, string> = {
 const OUTCOME_GLYPH: Record<ApplicantOutcome, string> = {
   pass: "✓", // check
   fail: "✗", // ballot x
+  policy: "!", // a match, decided outside the application
   pending: "", // the empty ring is the mark
 };
 
@@ -96,6 +99,7 @@ const OUTCOME_GLYPH: Record<ApplicantOutcome, string> = {
 const OUTCOME_CLASS: Record<ApplicantOutcome, string> = {
   pass: " v-not_match",
   fail: " v-match",
+  policy: " v-policy",
   pending: "",
 };
 
@@ -182,9 +186,7 @@ export default function QueueRail({
         const key = filterKey(group);
         const best = group.pairs[0];
         const outcome = groupOutcome(group);
-        const decided = group.pairs.filter(
-          (p) => p.verdict === "match" || p.verdict === "not_match",
-        ).length;
+        const decided = group.pairs.filter((p) => isDecided(p.verdict)).length;
         const many = group.pairs.length > 1;
         const score = bestScore(group);
 
@@ -236,6 +238,14 @@ export default function QueueRail({
                   }
                 >
                   {CHANGE_LABEL[group.change]}
+                </span>
+              )}
+              {hasClassifiedAlert(group) && (
+                <span
+                  className="change-tag change-classified"
+                  title="The classified entry behind a decision on this applicant changed"
+                >
+                  Classified entry changed
                 </span>
               )}
               <br />

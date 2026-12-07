@@ -4,6 +4,10 @@
                            would archive -- the warning shown before it
   POST /api/review/cycle   start a new cycle
 
+The web app no longer shows the control for this (VITE_FEATURE_NEW_ROUND);
+IT starts a new round with `python -m api.cycle`, which runs the same checks
+through `check_start` and `start_new_cycle` below.
+
 Admission Team only: they score applicants, decide on matches and take the
 results away, so a clean slate is theirs to call. The queue is shared, so a
 new cycle starts over for the whole team.
@@ -29,6 +33,7 @@ from sqlalchemy.engine import Connection
 from namematch import db as engine
 
 from .. import audit, engine_db
+from ..auth.base import Principal
 from ..deps import AdmissionTeam, Config, Db
 from ..models import Job, JobState, ReviewCycle
 from .review import _DECIDED, _applicant_key, _first_per_key, _positioned, _superseded, _unmatched
@@ -107,53 +112,46 @@ async def get_cycle(db: Db, cfg: Config, principal: AdmissionTeam):
     return _summary(db, conn)
 
 
-@router.post("/cycle", status_code=status.HTTP_201_CREATED)
-async def start_cycle(
-    payload: dict, request: Request, db: Db, cfg: Config, principal: AdmissionTeam
-):
-    """Archive the current cycle and start a new, empty one.
-
-    Body: {"reason": "...", "run_ids": [the run_ids the warning listed]}.
-    """
-    reason = payload.get("reason")
-    seen = payload.get("run_ids")
-    conn = engine_db.raw_conn(db, cfg.db_url)
-    before = _summary(db, conn)
-
+def check_start(before: dict, reason, seen) -> tuple[str | None, int]:
+    """Why a new cycle may not start now, and the HTTP status; (None, 0) if it may."""
     problem, code = None, 422
     if not isinstance(reason, str) or not reason.strip():
-        problem = "a reason is required to start a new review cycle"
+        problem = "Enter a reason to start a new review round."
     elif len(reason.strip()) > MAX_REASON:
-        problem = f"the reason is limited to {MAX_REASON} characters"
+        problem = f"The reason can be at most {MAX_REASON} characters."
     elif not isinstance(seen, list) or not all(isinstance(r, int) for r in seen):
         problem = "run_ids (the runs shown in the warning) is required"
     elif before["open_jobs"]:
         problem, code = (
-            "a scoring run is still queued or running. Wait for it to finish, "
-            "then start the new cycle.",
+            "A screening is still in progress. Wait for it to finish before you "
+            "start a new review round.",
             status.HTTP_409_CONFLICT,
         )
     elif not before["run_ids"]:
         problem, code = (
-            "nothing to archive: the current cycle has no runs yet",
+            "There is nothing to archive yet.",
             status.HTTP_409_CONFLICT,
         )
     elif sorted(seen) != before["run_ids"]:
         # A colleague's run landed after the warning was shown. Archiving it
         # unseen is exactly what the warning is there to prevent.
         problem, code = (
-            "the runs have changed since the warning was shown. Review it again.",
+            "New screening results arrived after this warning opened. Please read "
+            "the warning again.",
             status.HTTP_409_CONFLICT,
         )
-    if problem:
-        audit.record(
-            db, request, action="cycle.start", principal=principal,
-            outcome="denied" if code == status.HTTP_409_CONFLICT else "error",
-            reason=problem,
-        )
-        db.commit()
-        raise HTTPException(code, problem)
+    return problem, code
 
+
+def start_new_cycle(
+    db, conn: Connection, before: dict, reason: str, principal: Principal,
+    request: Request | None,
+) -> ReviewCycle:
+    """Archive the current cycle and start a new one. `check_start` first.
+
+    Commits: the cleared outcomes, the new cycle and its audit row land
+    together or not at all.
+    """
     floor = engine.history_floor(conn)
     cleared = engine.clear_current_outcomes(conn)
     cycle = ReviewCycle(
@@ -184,7 +182,32 @@ async def start_cycle(
         outcomes_cleared=cleared,
         history_floor=floor,
     )
-    # One commit: the cleared outcomes, the new cycle and its audit row land
-    # together or not at all.
     db.commit()
+    return cycle
+
+
+@router.post("/cycle", status_code=status.HTTP_201_CREATED)
+async def start_cycle(
+    payload: dict, request: Request, db: Db, cfg: Config, principal: AdmissionTeam
+):
+    """Archive the current cycle and start a new, empty one.
+
+    Body: {"reason": "...", "run_ids": [the run_ids the warning listed]}.
+    """
+    reason = payload.get("reason")
+    seen = payload.get("run_ids")
+    conn = engine_db.raw_conn(db, cfg.db_url)
+    before = _summary(db, conn)
+
+    problem, code = check_start(before, reason, seen)
+    if problem:
+        audit.record(
+            db, request, action="cycle.start", principal=principal,
+            outcome="denied" if code == status.HTTP_409_CONFLICT else "error",
+            reason=problem,
+        )
+        db.commit()
+        raise HTTPException(code, problem)
+
+    start_new_cycle(db, conn, before, reason, principal, request)
     return _summary(db, engine_db.raw_conn(db, cfg.db_url))

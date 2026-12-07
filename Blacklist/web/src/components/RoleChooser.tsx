@@ -5,9 +5,9 @@ import { ErrorNotice } from "./Layout";
 
 const WHAT_EACH_ROLE_DOES: Record<Role, string> = {
   "Blacklist Owner":
-    "Upload, view and download classified list versions, and set which version runs score against.",
+    "Upload, view and delete the classified list. Applicants are screened against the latest upload.",
   "Admission Team":
-    "Upload applicant lists, start scoring runs, and review flagged pairs.",
+    "Upload applicant lists, start screening and review matches.",
 };
 
 /**
@@ -54,7 +54,9 @@ export default function RoleChooser() {
                 <button
                   key={role}
                   className="btn"
-                  style={{ textAlign: "left", padding: "11px 13px" }}
+                  // .btn is nowrap for one-line buttons; these carry a
+                  // description that must wrap inside the card.
+                  style={{ textAlign: "left", padding: "11px 13px", whiteSpace: "normal" }}
                   onClick={() => select.mutate(role)}
                   disabled={select.isPending}
                 >

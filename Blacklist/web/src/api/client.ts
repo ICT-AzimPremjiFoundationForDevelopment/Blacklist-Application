@@ -15,6 +15,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly detail: string,
+    /** The response's `detail` when it is structured (a 409 clash, say). */
+    readonly body: unknown = null,
   ) {
     super(detail);
     this.name = "ApiError";
@@ -30,13 +32,16 @@ export class ApiError extends Error {
   }
 }
 
-async function readError(response: Response): Promise<string> {
+async function readError(response: Response): Promise<ApiError> {
   try {
     const body = await response.json();
-    if (typeof body?.detail === "string") return body.detail;
-    return JSON.stringify(body);
+    if (typeof body?.detail === "string") return new ApiError(response.status, body.detail);
+    if (typeof body?.detail?.message === "string") {
+      return new ApiError(response.status, body.detail.message, body.detail);
+    }
+    return new ApiError(response.status, JSON.stringify(body), body);
   } catch {
-    return response.statusText || `HTTP ${response.status}`;
+    return new ApiError(response.status, response.statusText || `HTTP ${response.status}`);
   }
 }
 
@@ -60,7 +65,7 @@ export async function request<T>(
   });
 
   if (!response.ok) {
-    throw new ApiError(response.status, await readError(response));
+    throw await readError(response);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -73,7 +78,7 @@ export async function download(
   const doFetch = USE_MOCK ? mockFetch : fetch;
   const response = await doFetch(path, { credentials: "include" });
   if (!response.ok) {
-    throw new ApiError(response.status, await readError(response));
+    throw await readError(response);
   }
   const disposition = response.headers.get("content-disposition") ?? "";
   const match = /filename="?([^";]+)"?/.exec(disposition);

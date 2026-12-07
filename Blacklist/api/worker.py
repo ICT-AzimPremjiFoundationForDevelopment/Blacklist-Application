@@ -85,8 +85,7 @@ def reap_stale(db: DbSession) -> int:
         job.state = JobState.FAILED.value
         job.finished_at = utcnow()
         job.error = (
-            "the worker handling this job stopped without finishing it; "
-            "submit the file again"
+            "Screening stopped before it finished. Please initiate screening again."
         )
     if stale:
         db.commit()

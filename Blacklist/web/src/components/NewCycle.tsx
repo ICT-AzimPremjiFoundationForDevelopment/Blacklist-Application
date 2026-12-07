@@ -32,21 +32,21 @@ export default function NewCycle() {
         <span className="dim">
           {data?.cycle ? (
             <>
-              Review cycle started {formatWhen(data.cycle.started_at)} by{" "}
-              {data.cycle.started_by}: <em>{data.cycle.reason}</em>
+              Current review round: started {formatWhen(data.cycle.started_at)} by{" "}
+              {data.cycle.started_by} (<em>{data.cycle.reason}</em>)
             </>
           ) : (
-            "Review cycle: since the first upload"
+            "Current review round: started with the first upload"
           )}
         </span>
         {!open && (
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm btn-quiet"
             disabled={!hasWork}
             title={
               hasWork
-                ? "Archive every run and decision so far, and start the review over"
+                ? "For a new admissions round. Archives all matches and decisions so far and empties Review Matches."
                 : "Nothing to archive yet"
             }
             onClick={() => {
@@ -54,7 +54,7 @@ export default function NewCycle() {
               setOpen(true);
             }}
           >
-            Start new cycle...
+            Start a new review round...
           </button>
         )}
       </div>
@@ -74,16 +74,16 @@ function Warning({ summary, onClose }: { summary: CycleSummary; onClose: () => v
   return (
     <div className="cycle-warning" role="alertdialog" aria-labelledby="cycle-warning-title">
       <strong id="cycle-warning-title" className="cycle-warning-title">
-        Start a new review cycle for the whole Admission Team?
+        Start a new review round for the whole Admission Team?
       </strong>
 
       <p>This will archive:</p>
       <ul>
-        <li>{plural(summary.run_ids.length, "scoring run", "scoring runs")}</li>
+        <li>{plural(summary.run_ids.length, "screening", "screenings")}</li>
         <li>
           {plural(summary.applicants, "applicant", "applicants")}:{" "}
-          {summary.applicants_reviewed} fully reviewed, {summary.applicants_open} still
-          open, {summary.applicants_unmatched} with no match
+          {summary.applicants_reviewed} reviewed, {summary.applicants_open} still to
+          review, {summary.applicants_unmatched} with no matches
         </li>
         <li>
           {plural(summary.matches_decided, "match decision", "match decisions")}
@@ -91,23 +91,23 @@ function Warning({ summary, onClose }: { summary: CycleSummary; onClose: () => v
         </li>
       </ul>
       <p>
-        Afterwards the review queue and the results are empty for everyone. The next
-        applicant upload is scored from scratch, and earlier decisions are{" "}
-        <strong>not</strong> reused. Archived decisions are kept on record but no
-        longer shown here.
+        After this, Review Matches and the results download will be empty for
+        everyone. The next applicant list will be screened from the start, and
+        earlier decisions will <strong>not</strong> be reused. Archived decisions
+        stay on record but are no longer shown here.
       </p>
 
       {summary.applicants_open > 0 && (
         <p className="notice notice-error">
-          {plural(summary.applicants_open, "applicant has", "applicants have")} matches
-          still without a decision ({plural(summary.matches_open, "match", "matches")}).
-          Their review will be left unfinished.
+          {plural(summary.applicants_open, "applicant still has", "applicants still have")}{" "}
+          {plural(summary.matches_open, "match", "matches")} without a decision. Their
+          review will stay unfinished.
         </p>
       )}
       {waiting && (
         <p className="notice notice-error">
-          A scoring run is still queued or running. Wait for it to finish before
-          starting a new cycle.
+          A screening is still in progress. Wait for it to finish before you start
+          a new review round.
         </p>
       )}
 
@@ -124,7 +124,7 @@ function Warning({ summary, onClose }: { summary: CycleSummary; onClose: () => v
       )}
 
       <label className="cycle-reason">
-        <span>Reason (required, recorded in the audit log)</span>
+        <span>Reason (required, saved in the audit log)</span>
         <textarea
           rows={2}
           maxLength={MAX_REASON}
@@ -147,7 +147,7 @@ function Warning({ summary, onClose }: { summary: CycleSummary; onClose: () => v
             )
           }
         >
-          {start.isPending ? "Archiving..." : "Archive and start new cycle"}
+          {start.isPending ? "Archiving..." : "Archive and start new round"}
         </button>
         <button type="button" className="btn" disabled={start.isPending} onClick={onClose}>
           Cancel

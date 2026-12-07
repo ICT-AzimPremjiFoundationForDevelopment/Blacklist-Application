@@ -182,12 +182,17 @@ def test_mobile_tiers():
 
 
 # --------------------------------------------------------------------------
-# Classified list: Black / Blue
+# Classified list: Black / Grey
 # --------------------------------------------------------------------------
 
 
 def test_list_type_column_is_detected():
-    for header in ("List", "List Type", "Blacklist/Bluelist", "Black or Blue list"):
+    for header in (
+        "List", "List Type", "Blacklist/Greylist", "Black or Grey list",
+        "Black or Gray list",
+        # The Greylist's earlier name, still read the same.
+        "Blacklist/Bluelist", "Black or Blue list",
+    ):
         mapping = detect_columns(["Sl No", "Name of Person", header])
         assert mapping.get("list_type") == header, header
         assert mapping["name"] == "Name of Person", header
@@ -198,16 +203,21 @@ def test_reservation_category_is_not_a_list_type():
 
 
 def test_list_type_defaults_to_black():
-    assert normalise_list_type("Blue") == "blue"
-    assert normalise_list_type(" BLUE LIST ") == "blue"
+    assert normalise_list_type("Grey") == "grey"
+    assert normalise_list_type(" GREY LIST ") == "grey"
+    assert normalise_list_type("Gray") == "grey"
+    assert normalise_list_type("Greylist") == "grey"
+    # The Greylist's earlier name: older classified files still read the same.
+    assert normalise_list_type("Blue") == "grey"
+    assert normalise_list_type(" BLUE LIST ") == "grey"
     assert normalise_list_type("Black") == "black"
     assert normalise_list_type(None) == "black"
-    assert normalise_list_type("blu") == "black", "anything not plainly Blue is Black"
+    assert normalise_list_type("gre") == "black", "anything not plainly Grey is Black"
 
 
 def test_only_the_list_side_carries_a_list_type():
-    row = {"name": "Asha", "list_type": "Blue"}
-    assert build_record("list", 2, row, CFG).list_type == "blue"
+    row = {"name": "Asha", "list_type": "Grey"}
+    assert build_record("list", 2, row, CFG).list_type == "grey"
     assert build_record("new", 2, row, CFG).list_type is None
     assert "list_type" not in build_record("list", 2, row, CFG).extra
 
@@ -268,7 +278,9 @@ LABELLED_PAIRS = [
          dict(name="Chandrashekar Hegde", dob="11/09/1982", mobile="9900112233"),
          dict(name="Chandrasekhara Hegde", dob="11/09/1982", mobile="9900112233")),
 
-    pair("medium", "mobile differs: churn is normal, so not a veto on its own",
+    # Scores 80: everything but the mobile agrees. High since the High cut-off
+    # moved from 85 to above 75 (2026-11-27); it was Medium before.
+    pair("strong", "mobile differs: churn is normal, so not a veto on its own",
          dict(name="Manoj Menon", father="Gopal Menon", mother="Radha",
               dob="04/04/1988", mobile="9886012345"),
          dict(name="Manoj Menon", father="Gopal Menon", mother="Radha",
@@ -281,11 +293,9 @@ LABELLED_PAIRS = [
     # Found by running against the sample data: this reached `strong` before
     # two identical 01-January dates stopped counting as an exact match.
     # Identical name, fathers who plainly differ, and a DOB that agrees only
-    # on year. Lands at 59.4 -- just under the medium boundary, so it gets
-    # scanned rather than adjudicated. That it sits within a point of the cut
-    # is itself a calibration signal: if cases like this matter to you, drop
-    # `buckets.low` a few points rather than reweighting anything.
-    pair("low", "matching 01-Jan placeholders are not structured evidence",
+    # on year. Lands at about 53 -- Medium since the cut moved to 50
+    # (2026-12-02), and the no-structured-evidence cap keeps it out of High.
+    pair("medium", "matching 01-Jan placeholders are not structured evidence",
          dict(name="Lakshmi Ansari", father="Ajay Desai", dob="01/01/1986"),
          dict(name="Lakshmi Ansari", father="Sanjay Naidu", dob="01/01/1986")),
 
@@ -296,6 +306,9 @@ LABELLED_PAIRS = [
          dict(name="Kiran Sharma", father="Mohan Sharma", mother="Usha",
               dob="02/02/1995", mobile="9811111122", gender="F")),
 
+    # DOB carries 40 of the 100 points (2026-11-30), so a DOB that disagrees
+    # costs a lot; it lands at about 56 -- Medium since the cut moved to 50
+    # (2026-12-02). Still capped out of High for a human to judge.
     pair("medium", "DOB years far apart but names identical: needs a human",
          dict(name="Ramesh Kumar", father="Suresh Kumar", mother="Sita Devi",
               dob="15/08/1987"),
@@ -312,6 +325,9 @@ LABELLED_PAIRS = [
          dict(name="Vijay Nair", father="Suresh Nair", dob="15/08/1987"),
          dict(name="Vijay Nair", father="Rakesh Menon", dob="15/08/1979")),
 
+    # Mobile carries only 10 points against DOB's 40 (2026-11-30), but the
+    # exact mobile lifts the veto and lands it at about 56: Medium since the
+    # cut moved to 50 (2026-12-02).
     pair("medium", "exact mobile offsets the DOB contradiction: likely a typo",
          dict(name="Deepa Verma", father="Rajesh Verma",
               dob="15/08/1987", mobile="9877654321"),
@@ -404,9 +420,11 @@ def test_coverage_scales_with_available_fields():
              dob="07/07/1980", mobile="9800011122"),
         dict(name="Ravi Shetty", father="Anand Shetty", mother="Vimala",
              dob="07/07/1980", mobile="9800011122")))
+    # Name + mobile: 40% of the weight, under the 60% target. (Name + DOB is
+    # 70% with the current weights, so it is no longer sparse.)
     sparse = _score(pair("", "",
-        dict(name="Ravi Shetty", dob="07/07/1980"),
-        dict(name="Ravi Shetty", dob="07/07/1980")))
+        dict(name="Ravi Shetty", mobile="9800011122"),
+        dict(name="Ravi Shetty", mobile="9800011122")))
     assert full.coverage == 1.0 and full.confidence == 1.0
     assert sparse.coverage < full.coverage
     assert sparse.total < full.total, (sparse.total, full.total)
@@ -462,3 +480,146 @@ def _run_all():
 
 if __name__ == "__main__":
     sys.exit(_run_all())
+
+
+def test_records_stored_as_bluelist_read_as_greylist(tmp_path):
+    from sqlalchemy import text
+
+    from namematch import db as engine
+
+    path = tmp_path / "old.db"
+    conn = engine.connect(path)
+    conn.execute(
+        text(
+            "INSERT INTO runs (run_id, created_at) VALUES (1, '2026-01-01');"
+        )
+    )
+    for record_id, list_type in ((1, "blue"), (2, "black")):
+        conn.execute(
+            text(
+                "INSERT INTO records (record_id, run_id, side, identity_hash, list_type) "
+                "VALUES (:id, 1, 'list', :h, :t)"
+            ),
+            {"id": record_id, "h": f"h{record_id}", "t": list_type},
+        )
+    conn.commit()
+    conn.close()
+
+    conn = engine.connect(path)
+    stored = dict(conn.execute(text("SELECT record_id, list_type FROM records")).all())
+    conn.close()
+    assert stored == {1: "grey", 2: "black"}
+
+
+def test_the_rename_keeps_the_scoring_fingerprint():
+    # Greylist records are fingerprinted as "blue", their stored value before
+    # the rename, so carry-over does not re-score every applicant once.
+    from namematch.pipeline import scoring_basis
+
+    row = {"name": "Asha", "list_type": "Grey"}
+    grey = build_record("list", 2, row, CFG)
+    before = build_record("list", 2, row, CFG)
+    before.list_type = "blue"
+    assert scoring_basis([grey], CFG) == scoring_basis([before], CFG)
+    black = build_record("list", 2, {"name": "Asha", "list_type": "Black"}, CFG)
+    assert scoring_basis([grey], CFG) != scoring_basis([black], CFG)
+
+
+# ---------------------------------------------------------------------------
+# Classified file layout with student, parent and listing columns
+# ---------------------------------------------------------------------------
+
+NEW_LAYOUT = [
+    "Student ID", "Full Name", "First Name", "Middle Name", "Last Name", "Campus",
+    "Enrolled Program", "Mentor", "Number", "Personal Mail ID", "Date of Birth",
+    "Father's Name", "Father's Number", "Father's Mail ID", "Mother's Name",
+    "Mother's Number", "Mother's Mail ID", "Listing Type", "SPOC Reference",
+    "Created By", "Created Date", "Last Modified By", "Last Modified Date",
+    "Reason", "Comments",
+]
+
+
+def test_every_column_of_the_new_classified_layout_is_recognised():
+    mapping = detect_columns(NEW_LAYOUT, listing=True)
+    assert set(mapping.values()) == set(NEW_LAYOUT)
+    assert mapping["id"] == "Student ID"
+    assert mapping["name"] == "Full Name"
+    assert mapping["mobile"] == "Number"
+    assert mapping["father"] == "Father's Name"
+    assert mapping["mother"] == "Mother's Name"
+    assert mapping["list_type"] == "Listing Type"
+    assert mapping["father_mobile"] == "Father's Number"
+    assert mapping["personal_email"] == "Personal Mail ID"
+
+
+def test_a_bare_number_column_is_a_mobile_only_on_a_classified_file():
+    assert detect_columns(["Name", "Number"], listing=True)["mobile"] == "Number"
+    assert "mobile" not in detect_columns(["Name", "Number"])
+
+
+def test_the_name_is_built_from_its_parts_when_there_is_no_full_name():
+    mapping = detect_columns(["First Name", "Middle Name", "Last Name"], listing=True)
+    assert "name" not in mapping
+    row = {"first_name": "Aarav", "middle_name": None, "last_name": "Prasad"}
+    assert build_record("list", 2, row, CFG).name.raw == "Aarav Prasad"
+
+
+def test_the_new_layout_is_scored_as_before_and_its_extra_columns_stored(tmp_path):
+    import datetime as dt
+
+    from openpyxl import Workbook
+    from sqlalchemy import text
+
+    from namematch import db as engine
+    from namematch.pipeline import run_match
+
+    def save(path, headers, rows):
+        book = Workbook()
+        book.active.append(headers)
+        for row in rows:
+            book.active.append(row)
+        book.save(path)
+
+    classified = tmp_path / "classified.xlsx"
+    save(classified, NEW_LAYOUT, [[
+        "BAPP1240025", "AARAV PRASAD", "AARAV", None, "PRASAD", "SJPR", "BAECO",
+        "Dr. Meera Nair", "748 365 2109", "aarav.prasad@gmail.com", "4/4/2006",
+        "BABU RAJENDRA PRASAD", "990 291 8928", "baburajendraprasad487@gmail.com",
+        "MANJULA K", "990 291 8929", "manjulak487@gmail.com", "Greylist", "SP-17",
+        "Listing Clerk", dt.datetime(2026, 1, 5), None, None, "Fee default", "Extra note",
+    ]])
+    applicants = tmp_path / "applicants.xlsx"
+    save(applicants, ["Application No", "Name", "Father Name", "Mother Name", "DOB", "Mobile"],
+         [["A1", "Aarav Prasad", "Babu Rajendra Prasad", "Manjula K", "04-04-2006", "7483652109"]])
+
+    db_path = tmp_path / "match.db"
+    summary = run_match(classified, applicants, db_path)
+    assert summary.buckets.get("strong", 0) >= 1
+
+    conn = engine.connect(db_path)
+    row = conn.execute(text("SELECT * FROM records WHERE side = 'list'")).mappings().one()
+    pair = conn.execute(text("SELECT bucket FROM pairs ORDER BY total DESC")).mappings().first()
+    conn.close()
+
+    assert row["source_key"] == "BAPP1240025"
+    assert row["raw_name"] == "AARAV PRASAD"
+    assert row["dob_iso"] == "2006-04-04"
+    assert row["list_type"] == "grey"
+    assert row["spoc_reference"] == "SP-17"
+    assert row["campus"] == "SJPR"
+    assert (row["first_name"], row["middle_name"], row["last_name"]) == ("AARAV", None, "PRASAD")
+    assert row["mentor"] == "Dr. Meera Nair"
+    assert row["enrolled_program"] == "BAECO"
+    assert row["personal_email"] == "aarav.prasad@gmail.com"
+    assert row["father_mobile"] == "990 291 8928"
+    assert row["mother_email"] == "manjulak487@gmail.com"
+    assert pair["bucket"] == "strong"
+
+
+def test_bucket_cut_offs_fall_on_the_agreed_side():
+    from namematch.scoring import _bucket_for
+
+    # High above 75; Medium above 50 up to 75; Low 30 up to 50.
+    assert [_bucket_for(t, CFG) for t in (75.1, 75.0, 50.1, 50.0, 30.0, 29.9)] == [
+        "strong", "medium", "medium", "low", "low", "drop",
+    ]

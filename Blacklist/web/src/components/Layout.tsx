@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { USE_MOCK } from "../api/client";
-import { resetMock, seedMockProgress } from "../api/mock";
+import { mockColleagueDecides, resetMock, seedMockProgress } from "../api/mock";
 import {
   useBlacklistStatus,
   useRuns,
@@ -11,6 +11,7 @@ import {
   useSignOut,
 } from "../api/hooks";
 import { FEATURE_RUNS } from "../features";
+import ThemeSwitch from "./ThemeSwitch";
 import { ROLE_LABEL } from "../api/types";
 import type { Role } from "../api/types";
 
@@ -89,14 +90,36 @@ export function ErrorNotice({ error }: { error: unknown }) {
   );
 }
 
+/**
+ * Every time is shown in India Standard Time, whatever the viewer's computer
+ * is set to, so the whole team reads the same clock. Must match the server's
+ * NAMEMATCH_TIMEZONE (namematch/clock.py).
+ */
+export const DISPLAY_TIME_ZONE = "Asia/Kolkata";
+const DISPLAY_TIME_ZONE_LABEL = "IST";
+
 export function formatWhen(iso: string | null | undefined): string {
   if (!iso) return "--";
-  const date = new Date(iso);
+  // Times without an offset are UTC from the API; engine times carry +05:30.
+  const marked = /([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`;
+  const date = new Date(marked);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
+  return `${date.toLocaleString("en-IN", {
     dateStyle: "medium",
     timeStyle: "short",
-  });
+    timeZone: DISPLAY_TIME_ZONE,
+  })} ${DISPLAY_TIME_ZONE_LABEL}`;
+}
+
+/** YYYY-MM-DD of `date` in IST, as a date input expects. */
+export function displayDay(date: Date): string {
+  // en-CA formats as YYYY-MM-DD.
+  return date.toLocaleDateString("en-CA", { timeZone: DISPLAY_TIME_ZONE });
+}
+
+/** A count with Indian digit grouping, e.g. 1,00,000. */
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-IN");
 }
 
 export function formatBytes(bytes: number): string {
@@ -219,8 +242,8 @@ function ClassifiedListNotice({ subject }: { subject: string }) {
     return (
       <NoticeBar>
         <span>
-          <strong>No classified list is active.</strong> Applicant lists cannot be
-          scored until a Blacklist Owner makes a version active.
+          <strong>No classified list is available.</strong> Screening can start
+          once the Classified List Owner uploads one.
         </span>
       </NoticeBar>
     );
@@ -235,15 +258,15 @@ function ClassifiedListNotice({ subject }: { subject: string }) {
     <NoticeBar>
       <span>
         <strong>The classified list was updated</strong> on{" "}
-        {formatWhen(active.activated_at)}
-        {active.row_count !== null && <> and now has {active.row_count} names</>}.
-        Applicant lists scored before then were checked against the earlier
-        version. Score them again to check them against the update.
+        {formatWhen(active.activated_at)}.
+        {active.row_count !== null && <> It now has {formatCount(active.row_count)} names.</>}{" "}
+        Applicants screened before this date were screened against the old list.
+        Screen the applicant list again to find matches in the updated list.
       </span>
       <span className="row" style={{ gap: 6 }}>
         {location.pathname !== "/admissions" && (
           <Link className="btn btn-sm btn-primary" to="/admissions">
-            Go to Applicant list
+            Go to Upload
           </Link>
         )}
         <button className="btn btn-sm" onClick={dismiss}>
@@ -288,6 +311,19 @@ export default function Layout() {
           >
             Clear outcomes
           </button>
+          <button
+            className="btn btn-sm"
+            title="A colleague records Fail on the match on screen; your screen is not told until you decide it, or the 30-second refresh"
+            onClick={() => {
+              // The match being decided on screen, else the first one shown.
+              const match =
+                document.querySelector(".decide-active")?.closest<HTMLElement>("[data-pair-key]") ??
+                document.querySelector<HTMLElement>("[data-pair-key]");
+              mockColleagueDecides(match?.dataset.pairKey ?? null);
+            }}
+          >
+            Colleague decides this match
+          </button>
         </div>
       )}
 
@@ -300,7 +336,7 @@ export default function Layout() {
                 Review Matches
               </NavLink>
               <NavLink to="/admissions" className={({ isActive }) => (isActive ? "active" : "")}>
-                Applicant list
+                Upload
               </NavLink>
             </>
           )}
@@ -316,6 +352,7 @@ export default function Layout() {
           )}
         </nav>
         <div className="whoami">
+          <ThemeSwitch />
           <span>{session?.email}</span>
           <ActingAs
             acting={session?.roles[0]}

@@ -97,23 +97,30 @@ python evaluate_sample.py --db demo.db
 ## The rubric
 
 100 points across five fields, weighted by **discriminating power** rather than
-by availability.
+by availability. Current weights were set on 30 Nov 2026 (previously
+28 / 24 / 20 / 14 / 14), with date of birth now the leading field.
 
 | Field | Points | Comparator | Why this weight |
 |---|---|---|---|
-| name | 28 | IDF-weighted token-set Jaro-Winkler | the anchor; without it there is nothing to compare |
-| DOB | 24 | tiered lookup | ~1 in 15,000 across an adult range, and it does not change over time |
-| mobile | 20 | exact / typo / differs | near-unique (~1 in 10⁹) when right, but the field most often wrong |
-| father | 14 | same as name | corroborates rather than identifies |
-| mother | 14 | same as name | same, and survives marriage where father's name sometimes does not |
+| name | 30 | IDF-weighted token-set Jaro-Winkler | the anchor; without it there is nothing to compare |
+| DOB | 40 | tiered lookup | the strongest single signal: ~1 in 15,000 across an adult range, and it does not change over time |
+| mobile | 10 | exact / typo / differs | near-unique (~1 in 10⁹) when right, but the field most often wrong; an exact match still promotes a pair (see below), which matters more than its points |
+| father | 10 | same as name | corroborates rather than identifies |
+| mother | 10 | same as name | same, and survives marriage where father's name sometimes does not |
 
 Father and mother share one IDF fit, since parent-name token frequencies come
-from the same population. Together they are worth about as much as the
-person's own name — which is right, because they do not separate siblings.
+from the same population. Together they are worth two-thirds of the person's
+own name: they support a match but do not separate siblings.
 
-**DOB tiers.** exact 30 · day/month transposed 27 · same month, day within
-3 → 21 · year only 10 · one side a 01-January placeholder, years agree 6 ·
-years differ by one 5 · otherwise 0. (Shown as fractions of the DOB weight.)
+The weights live in `config.py` (`Weights`). Changing them changes every score,
+so the next screening re-scores every applicant rather than carrying earlier
+results over, and decisions are not carried over either.
+
+**DOB tiers** (fraction of the DOB weight, and points at the full 40):
+exact 1.0 → 40 · day/month transposed 0.9 → 36 · same year and month, day
+within 3 → 0.7 → 28 · year only 0.333 → 13.3 · one side a 01-January
+placeholder, years agree 0.2 → 8 · years differ by one 0.167 → 6.7 ·
+otherwise 0.
 
 Two records both reading `01-01-1986` are treated as **year-level** evidence,
 not an exact match, even though the dates are literally equal. In Indian data
@@ -134,8 +141,23 @@ strip to a plausible-looking 10-digit mobile — and discards filler numbers
 damaging mobile failure mode: one filler matches every other record carrying
 the same filler.
 
-**Buckets.** strong ≥ 85 · medium 60-84 · low 45-59 · below 45 is persisted but
-not exported.
+**Buckets** (shown to reviewers as High / Medium / Low; set 2 Dec 2026 at the
+Admission Team's request; previously Medium above 60, Low 45 to 60):
+
+| Bucket | Score |
+|---|---|
+| strong (High) | above 75 |
+| medium (Medium) | above 50, up to and including 75 |
+| low (Low) | 30 up to and including 50 |
+| dropped | below 30: not stored, not shown for review |
+
+75 itself is Medium and 50 itself is Low. The cut-offs live in `config.py`
+(`Buckets`). Caps and promotions (below) can move a pair to another bucket
+whatever its score.
+
+The Low floor of 30 is deliberately wide. On the sample below it brings in
+many pairs that share only a surname with a classified entry that has no date
+of birth, so expect a long Low list in which few pairs are real matches.
 
 ## Sparse fields: the coverage model
 
@@ -153,16 +175,24 @@ With the defaults (`target_coverage` 0.60, `coverage_gamma` 0.5, a square root):
 | Shared fields | Coverage | Confidence |
 |---|---|---|
 | all five | 1.00 | 1.00 |
-| name + DOB + mobile | 0.72 | 1.00 |
-| name + DOB + father | 0.66 | 1.00 |
-| name + DOB | 0.52 | 0.93 |
-| name + mother | 0.42 | 0.84 |
-| name only | 0.28 | 0.68 |
+| name + DOB + mobile | 0.80 | 1.00 |
+| name + DOB + father (or mother) | 0.80 | 1.00 |
+| name + DOB | 0.70 | 1.00 |
+| name + mobile | 0.40 | 0.82 |
+| name + father (or mother) | 0.40 | 0.82 |
+| name only | 0.30 | 0.71 |
 
-`target_coverage` is set just under name + DOB so a master record carrying only
-those two can still reach `strong` when both match exactly. Raise it if your
-list is mostly complete and you want sparse records held back; lower it if
-everything is piling up in `medium`.
+With the current weights, name + DOB alone (0.70) clears the 0.60 target, so a
+master record carrying only those two is scored at full confidence and can
+reach `strong` when both match exactly. Records without a DOB are the ones held
+back: name + mobile or name + one parent loses about a fifth of every field's
+points. Raise `target_coverage` if your list is mostly complete and you want
+sparse records held back harder; lower it if everything is piling up in
+`medium`.
+
+In the web app, a match whose scores were reduced this way says so under the
+comparison: "All scores are reduced because only X% of the matching
+information is available."
 
 Both numbers are surfaced per pair: the review workbook has a `coverage`
 column, and `raw_total` in the database holds the score before the factor.
@@ -199,7 +229,8 @@ case that must still be dropped.
 - `capped_common_tokens` — every matched name token is ubiquitous (Kumar,
   Devi, Singh) **and** both sides still have distinguishing tokens that failed
   to match. "Ramesh Kumar" vs "Mahesh Kumar".
-- `capped_low_coverage` — coverage below 0.40.
+- `capped_low_coverage` — coverage below 0.40 (with the current weights: a
+  name with nothing else, which is capped at medium).
 
 **Promotions** (bucket raised), all requiring **zero contradictions**, offset or
 not — an auto-accept needs the absence of disagreement, not merely its excuse:
@@ -261,9 +292,9 @@ python -m namematch run --config namematch.config.json --db match.db
 The loop:
 
 1. **Read the field-coverage table first.** If `mother` is present in 4% of
-   your master list, its 14 points are mostly theoretical, and the honest move
+   your master list, its 10 points are mostly theoretical, and the honest move
    is either to backfill or to reweight.
-2. **First run, review everything down to 45.** At this volume that is one
+2. **First run, review everything down to the Low floor (30).** At this volume that is one
    afternoon, and it tells you where the real boundary sits.
 3. **Plot two histograms of the score** — true matches and non-matches, from
    reviewer verdicts. You want a visible valley between the humps; set the
@@ -279,20 +310,29 @@ The loop:
 
 On the generated sample — 60 planted duplicates among 2,000 near-complete new
 records, against a 200-row master list with 80% DOB, 57% father, 35% mobile
-and 30% mother coverage:
+and 30% mother coverage — with the current weights and buckets (measured
+2 Dec 2026):
 
 | Bucket | True duplicates | Cumulative recall | Precision in bucket |
 |---|---|---|---|
-| strong | 38 | 63% | 100% |
-| medium | 20 | 97% | 67% |
-| low | 2 | **100%** | 2% |
+| strong | 43 | 72% | 100% |
+| medium | 15 | 97% | 20% |
+| low | 2 | **100%** | 0.4% |
 | not surfaced | 0 | | |
 
-150 review rows for 60 true duplicates. Compare against the earlier
-three-field version on a *complete* list, which put 82% into strong: the sparse
-master list is what pushes cases down into medium, which is the correct
-response to having less evidence, not a regression. **Your real numbers will be
-worse**, because the sample's corruptions are synthetic and independent.
+606 review rows for 60 true duplicates, across 498 of the 2,000 applicants.
+The Low floor of 30 catches the one duplicate the previous floor of 45 missed:
+an applicant recorded with initials only ("D. Desai", mother "M. Devi") and a
+01-January placeholder DOB, at 43.3. The cost is the queue: with the previous
+cut-offs (Medium above 60, Low from 45) the same run gives 127 rows and 59 of
+60 duplicates. Of the 479 extra rows, about 330 compare the name alone: the
+classified entry has no DOB, father, mother or mobile, and almost none of them
+are real matches. A floor of 40 would also have caught all 60, in 183 rows.
+Check the Low list's size on your own data after the first screening. **Your real numbers will be worse**, because the sample's
+corruptions are synthetic and independent.
+
+To reproduce, run `make_sample_data.py`, `python -m namematch run` and
+`evaluate_sample.py` (see Use, above).
 
 ## Persistence
 

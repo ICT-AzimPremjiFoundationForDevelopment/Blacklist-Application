@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   APPLICANT_OUTCOME_LABEL,
   NO_MATCH_LABEL,
   applicantOutcome,
+  hasClassifiedAlert,
+  needsClassifiedCheck,
   SORT_LABEL,
   applyFilters,
   groupByApplicant,
@@ -25,13 +27,17 @@ import {
   usePairs,
   useRuns,
 } from "../api/hooks";
-import { VERDICT_LABEL } from "../api/types";
+import { allowedVerdicts, isDecided, isMatchVerdict, noteRequired, VERDICT_LABEL } from "../api/types";
 import type { PairDetail, Verdict } from "../api/types";
+import { ClassifiedChangePanel, ClassifiedLostPanel } from "../components/ClassifiedChange";
 import DecisionBar from "../components/DecisionBar";
+import DecisionClash from "../components/DecisionClash";
+import type { Clash } from "../components/DecisionClash";
+import { ApiError } from "../api/client";
 import DownloadButton from "../components/DownloadButton";
 import NewCycle from "../components/NewCycle";
-import { ErrorNotice, Meter } from "../components/Layout";
-import { FEATURE_BULK_PASS_BLACKLIST, FEATURE_RUNS } from "../features";
+import { displayDay, ErrorNotice, formatCount, Meter } from "../components/Layout";
+import { FEATURE_BULK_PASS_BLACKLIST, FEATURE_NEW_ROUND, FEATURE_RUNS } from "../features";
 import PairCompare from "../components/PairCompare";
 import PreviousVersion from "../components/PreviousVersion";
 import QueueRail, { FilterBar, ListFilterBar } from "../components/QueueRail";
@@ -96,6 +102,13 @@ function SaveBanner({
   if (record.isPending) {
     return <span className="save-state saving">Saving {where}...</span>;
   }
+  if (record.isError && record.error instanceof ApiError && record.error.status === 409) {
+    return (
+      <span className="save-state failed" role="alert">
+        {where} not saved: someone else decided it first. See the match.
+      </span>
+    );
+  }
   if (record.isError) {
     return (
       <span className="save-state failed" role="alert">
@@ -135,8 +148,8 @@ function UnmatchedCard({ applicant }: { applicant: UnmatchedApplicant }) {
     <div className="card">
       <div className="list-banner outcome-pass">{NO_MATCH_LABEL}</div>
       <div className="card-body dim" style={{ fontSize: 13 }}>
-        No record on the classified list scored 45 or more against this
-        applicant, so there is nothing to review.
+        No one on the classified list has a matching score of 30 or more for
+        this applicant. There is nothing to review.
       </div>
       <div className="scroll-x">
         <table className="compare">
@@ -188,21 +201,30 @@ function OutcomeCard({ group }: { group: ApplicantGroup }) {
   const verdicts = group.pairs.map((p) => p.verdict);
   const outcome = applicantOutcome(verdicts);
   const failed = verdicts.filter((v) => v === "match").length;
+  const policy = verdicts.filter((v) => v === "policy").length;
   const passed = verdicts.filter((v) => v === "not_match").length;
   const count = group.pairs.length;
-  const left = count - failed - passed;
+  const left = count - failed - policy - passed;
+  const rest = left ? ` Please decide the other ${left} too, so every match has a decision.` : "";
+  const of = (n: number) => `${n} of ${count} ${count === 1 ? "match" : "matches"} ${n === 1 ? "is" : "are"}`;
 
   let detail: string;
   if (outcome === "fail") {
     detail =
-      `${failed} of ${count} ${count === 1 ? "match" : "matches"} failed.` +
-      (left ? ` Decide the remaining ${left} as well, so every match has a record.` : "");
+      `${of(failed)} marked Fail.` +
+      (policy ? ` ${policy} ${policy === 1 ? "is" : "are"} marked Proceed as per policy.` : "") +
+      rest;
+  } else if (outcome === "policy") {
+    detail =
+      `${of(policy)} marked Proceed as per policy. This means the applicant is the ` +
+      "listed student, and the final decision is made outside this app." +
+      rest;
   } else if (outcome === "pass") {
-    detail = count === 1 ? "The match passed." : `All ${count} matches passed.`;
+    detail = count === 1 ? "The match is marked Pass." : `All ${count} matches are marked Pass.`;
   } else {
     detail =
-      `${passed} of ${count} passed so far. The applicant passes only when ` +
-      "every match is a Pass; one Fail makes the applicant a Fail.";
+      `${of(passed)} marked Pass so far. The applicant passes only if every match ` +
+      "is marked Pass.";
   }
 
   return (
@@ -221,7 +243,7 @@ function OutcomeCard({ group }: { group: ApplicantGroup }) {
  * Pass every undecided Low match among the applicants on screen, after a
  * second click to confirm. Matches already decided -- a Fail above all -- are
  * left as they are, here and again on the server. Blacklist matches are
- * included only with FEATURE_BULK_PASS_BLACKLIST on; otherwise only Bluelist.
+ * included only with FEATURE_BULK_PASS_BLACKLIST on; otherwise only Greylist.
  */
 function BulkPassBar({
   groups,
@@ -238,13 +260,13 @@ function BulkPassBar({
         (p) =>
           p.bucket === "low" &&
           p.verdict === null &&
-          (p.list_type === "blue" || FEATURE_BULK_PASS_BLACKLIST),
+          (p.list_type === "grey" || FEATURE_BULK_PASS_BLACKLIST),
       ),
     )
     .filter((pairs) => pairs.length > 0);
   const pairKeys = open.flat().map((p) => p.pair_key);
-  /** "low-score" with the flag on; "low-score Bluelist" without it. */
-  const kind = FEATURE_BULK_PASS_BLACKLIST ? "low-score" : "low-score Bluelist";
+  /** "Low" with the flag on; "Low Greylist" without it. */
+  const kind = FEATURE_BULK_PASS_BLACKLIST ? "Low" : "Low Greylist";
 
   if (!pairKeys.length) {
     return (
@@ -311,7 +333,7 @@ function BulkPassBar({
               {plural(pairKeys.length, "match", "matches")}
             </strong>
             <span className="dim">
-              Clear them in one step instead of reviewing each one.
+              Mark them all as Pass in one step.
             </span>
           </div>
           <button
@@ -350,20 +372,68 @@ function LatestUploadNotice({
   const fresh = changed.filter((g) => g.change === "new").length;
   const updated = changed.length - fresh;
   const toReview = changed.filter((g) => g.pairs.length > 0 && !isComplete(g)).length;
+  const noMatch = changed.filter((g) => g.pairs.length === 0).length;
   const parts = [
-    fresh > 0 && `${fresh} new ${plural(fresh, "applicant", "applicants")}`,
-    updated > 0 && `${updated} with changed details`,
+    fresh > 0 && `${formatCount(fresh)} new ${plural(fresh, "applicant", "applicants")}`,
+    updated > 0 &&
+      `${formatCount(updated)} ${plural(updated, "applicant", "applicants")} with changed details`,
   ].filter(Boolean);
   return (
     <p className="notice latest-notice" role="status">
       <span>
-        The latest upload added {parts.join(" and ")}.{" "}
-        {toReview > 0
-          ? `${toReview} of them ${toReview === 1 ? "has" : "have"} matches still to review.`
-          : "None of them has a match left to review."}
+        Latest upload added {parts.join(" and ")}.{" "}
+        {formatCount(noMatch)} {plural(noMatch, "has", "have")} no matches.{" "}
+        {formatCount(toReview)} {plural(toReview, "has", "have")} matches still to review.
       </span>
       <button type="button" className="btn btn-sm" onClick={() => onToggle(!on)}>
-        {on ? "Show everyone" : "Show them"}
+        {on ? "Show all matches pending review" : "Show new matches"}
+      </button>
+    </p>
+  );
+}
+
+/**
+ * Applicants with a decision whose classified entry has since changed: a
+ * match to decide again, or an earlier match that is gone. Shown while there
+ * are any, with a switch to show only them.
+ */
+function ClassifiedChangeNotice({
+  alerted,
+  on,
+  onToggle,
+}: {
+  alerted: ApplicantGroup[];
+  on: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  if (!alerted.length) return null;
+  const toCheck = alerted.filter(needsClassifiedCheck);
+  const pairs = toCheck.flatMap((g) => g.pairs.filter((p) => p.classified_change?.needs_recheck));
+  const details = pairs.filter((p) => p.classified_change!.kind !== "list").length;
+  const moved = pairs.filter((p) => p.classified_change!.kind !== "fields").length;
+  const lost = alerted.reduce((sum, g) => sum + g.classified_lost.length, 0);
+  const parts = [
+    details > 0 && `${formatCount(details)} with changed details`,
+    moved > 0 && `${formatCount(moved)} moved between the Greylist and the Blacklist`,
+  ].filter(Boolean);
+  return (
+    <p className="notice classified-notice" role="alert">
+      <span>
+        {toCheck.length > 0 && (
+          <>
+            <strong>
+              The classified list changed for {formatCount(toCheck.length)}{" "}
+              {plural(toCheck.length, "applicant", "applicants")} who already had a decision.
+            </strong>{" "}
+            {formatCount(pairs.length)} {plural(pairs.length, "match needs", "matches need")} checking
+            again: {parts.join(" and ")}.{" "}
+          </>
+        )}
+        {lost > 0 &&
+          `${formatCount(lost)} earlier ${plural(lost, "match is", "matches are")} no longer shown because the classified entry was removed or no longer matches.`}
+      </span>
+      <button type="button" className="btn btn-sm" onClick={() => onToggle(!on)}>
+        {on ? "Show all applicants" : "Show these applicants"}
       </button>
     </p>
   );
@@ -372,7 +442,7 @@ function LatestUploadNotice({
 function ResultsDownload({ decided, total }: { decided: number; total: number }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const today = localDay(new Date());
+  const today = displayDay(new Date());
   const ranged = Boolean(from || to);
   const backwards = Boolean(from && to && from > to);
 
@@ -415,7 +485,7 @@ function ResultsDownload({ decided, total }: { decided: number; total: number })
         title={
           ranged
             ? "Applicants whose review was finished in these dates, with the decision on each match"
-            : `Every applicant reviewed so far (${decided} of ${total}), plus those with No Match, with the decision on each match`
+            : `Every applicant reviewed so far (${formatCount(decided)} of ${formatCount(total)}), plus applicants with no matches, with the decision on each match`
         }
         disabled={backwards}
         onDownload={() => exportApplicantResults(from, to)}
@@ -424,11 +494,6 @@ function ResultsDownload({ decided, total }: { decided: number; total: number })
       </DownloadButton>
     </div>
   );
-}
-
-/** YYYY-MM-DD in the browser's own time zone, as a date input expects. */
-function localDay(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function plural(n: number, one: string, many: string) {
@@ -458,15 +523,31 @@ export default function Review() {
 
   const [filter, setFilter] = useState<ApplicantFilter>("all");
   const [listFilter, setListFilter] = useState<ListFilter>("all");
-  /** Only the applicants the latest upload brought in or changed. */
-  const [latestOnly, setLatestOnly] = useState(false);
+  /**
+   * Everyone, only the applicants the latest upload brought in or changed, or
+   * only those whose classified entry changed after a decision.
+   */
+  const [scope, setScope] = useState<"all" | "latest" | "classified">("all");
+  const latestOnly = scope === "latest";
+  const classifiedOnly = scope === "classified";
   const groups = useMemo(
-    () => groupByApplicant(queue.data?.pairs ?? [], queue.data?.unmatched ?? []),
+    () =>
+      groupByApplicant(
+        queue.data?.pairs ?? [],
+        queue.data?.unmatched ?? [],
+        queue.data?.classified_lost ?? [],
+      ),
     [queue.data],
   );
   const changed = useMemo(() => groups.filter((g) => g.change !== null), [groups]);
-  /** Everyone, or only the latest upload's; the other filters apply within it. */
-  const scoped = latestOnly ? changed : groups;
+  const alerted = useMemo(() => groups.filter(hasClassifiedAlert), [groups]);
+  /** The applicants in a scope; the other filters apply within it. */
+  const inScope = useCallback(
+    (next: "all" | "latest" | "classified") =>
+      next === "latest" ? changed : next === "classified" ? alerted : groups,
+    [groups, changed, alerted],
+  );
+  const scoped = inScope(scope);
   /** The applicants the list filter leaves; the bucket counts are taken from these. */
   const onListShown = useMemo(() => applyFilters(scoped, listFilter, "all"), [scoped, listFilter]);
   const [sort, setSort] = useState<ApplicantSort>("pending-score");
@@ -476,6 +557,18 @@ export default function Review() {
    * moment they decided it. Re-sort takes a fresh one.
    */
   const [ranks, setRanks] = useState<Map<string, number> | null>(null);
+  /** The match whose Fail or Proceed as per policy waits on the second-match prompt. */
+  const [pendingFail, setPendingFail] = useState<{
+    key: string;
+    verdict: Verdict;
+    replaceVersion?: number;
+  } | null>(null);
+  /** A save refused because a colleague decided the match after it was opened here. */
+  const [clash, setClash] = useState<Clash | null>(null);
+  /** The match whose decision was blocked because its note was missing. */
+  const [noteMissing, setNoteMissing] = useState<{ key: string; verdict: Verdict } | null>(
+    null,
+  );
   const applySort = useCallback(
     (next: ApplicantSort) => {
       setSort(next);
@@ -513,7 +606,7 @@ export default function Review() {
     () => group?.pairs.map((p) => p.pair_key) ?? [],
     [group],
   );
-  const details = usePairs(pairKeys, runFilter);
+  const details = usePairs(pairKeys, runFilter, queue.data?.latest_run_id ?? null);
   const loaded = details
     .map((d) => d.data)
     .filter((d): d is PairDetail => d !== undefined);
@@ -522,7 +615,7 @@ export default function Review() {
   const firstOpen = useCallback(
     (target: ApplicantGroup, skip?: string) =>
       target.pairs.find(
-        (p) => p.pair_key !== skip && p.verdict !== "match" && p.verdict !== "not_match",
+        (p) => p.pair_key !== skip && !isDecided(p.verdict),
       ),
     [],
   );
@@ -539,28 +632,32 @@ export default function Review() {
   // A new filter opens its first applicant still to review, unless the open
   // one is already in it.
   const showFiltered = useCallback(
-    (list: ListFilter, bucket: ApplicantFilter, only: boolean) => {
+    (list: ListFilter, bucket: ApplicantFilter, next: "all" | "latest" | "classified") => {
       setListFilter(list);
       setFilter(bucket);
-      setLatestOnly(only);
-      const shown = applyFilters(only ? changed : groups, list, bucket);
+      setScope(next);
+      const shown = applyFilters(inScope(next), list, bucket);
       if (shown.some((g) => g.applicant_key === currentKey)) return;
       const target = shown.find((g) => !isComplete(g)) ?? shown[0];
       if (target) open(target);
     },
-    [groups, changed, currentKey, open],
+    [inScope, currentKey, open],
   );
   const applyFilter = useCallback(
-    (next: ApplicantFilter) => showFiltered(listFilter, next, latestOnly),
-    [showFiltered, listFilter, latestOnly],
+    (next: ApplicantFilter) => showFiltered(listFilter, next, scope),
+    [showFiltered, listFilter, scope],
   );
   const applyLatestOnly = useCallback(
-    (next: boolean) => showFiltered(listFilter, filter, next),
+    (next: boolean) => showFiltered(listFilter, filter, next ? "latest" : "all"),
+    [showFiltered, listFilter, filter],
+  );
+  const applyClassifiedOnly = useCallback(
+    (next: boolean) => showFiltered(listFilter, filter, next ? "classified" : "all"),
     [showFiltered, listFilter, filter],
   );
   const applyListFilter = useCallback(
-    (next: ListFilter) => showFiltered(next, filter, latestOnly),
-    [showFiltered, filter, latestOnly],
+    (next: ListFilter) => showFiltered(next, filter, scope),
+    [showFiltered, filter, scope],
   );
 
   // Land on the resume position once the queue arrives, and whenever the run
@@ -598,28 +695,106 @@ export default function Review() {
   }, [index, visible, open]);
 
   // Reset the notes boxes when the open applicant changes, so a note typed
-  // against one match cannot follow the reviewer onto another.
+  // against one match cannot follow the reviewer onto another. When a
+  // recorded note changes -- a colleague's decision arriving with the
+  // 30-second refresh -- a box is updated only if the reviewer has not typed
+  // in it: their own words are never replaced under them.
   const notesSignature = loaded
     .map((d) => `${d.pair_key}:${d.decision?.notes ?? ""}`)
     .join("|");
+  const recordedNotes = useRef<Record<string, string>>({});
   useEffect(() => {
-    setNotes(
-      Object.fromEntries(loaded.map((d) => [d.pair_key, d.decision?.notes ?? ""])),
+    const incoming = Object.fromEntries(
+      loaded.map((d) => [d.pair_key, d.decision?.notes ?? ""]),
     );
+    setNotes((typed) =>
+      Object.fromEntries(
+        Object.entries(incoming).map(([key, recorded]) => {
+          const box = typed[key];
+          const untouched = box === undefined || box === (recordedNotes.current[key] ?? "");
+          return [key, untouched ? recorded : box];
+        }),
+      ),
+    );
+    recordedNotes.current = incoming;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notesSignature]);
 
+  // The prompt belongs to the open applicant; moving on dismisses it.
+  useEffect(() => {
+    setPendingFail(null);
+    setNoteMissing(null);
+    setClash(null);
+  }, [currentKey]);
+
+  /**
+   * This applicant's other matches already found to be them -- Fail or
+   * Proceed as per policy -- as "Match 1: Name (Fail)".
+   */
+  const otherFails = useCallback(
+    (pairKey: string) =>
+      (group?.pairs ?? []).flatMap((p, i) =>
+        p.pair_key !== pairKey && p.verdict && isMatchVerdict(p.verdict)
+          ? [`Match ${i + 1}: ${p.blacklist_name} (${VERDICT_LABEL[p.verdict]})`]
+          : [],
+      ),
+    [group],
+  );
+
   const decide = useCallback(
-    (pairKey: string | null, verdict: Verdict) => {
+    /**
+     * `replaceVersion`: the reviewer chose "Replace" on a clash, so the
+     * decision on record at that version is replaced on purpose.
+     */
+    (pairKey: string | null, verdict: Verdict, confirmed = false, replaceVersion?: number) => {
       if (!pairKey || !group) return;
+      const listType = group.pairs.find((p) => p.pair_key === pairKey)?.list_type ?? "black";
+      // Not offered here (the A key on a Blacklist match): nothing to do.
+      if (!allowedVerdicts(listType).includes(verdict)) return;
+      const secondMatch = isMatchVerdict(verdict) && !confirmed && otherFails(pairKey).length > 0;
+      // A required note that is missing blocks the save. A second match has
+      // its own prompt, which asks for the note itself.
+      if (noteRequired(listType, verdict) && !(notes[pairKey] ?? "").trim() && !secondMatch) {
+        setActivePair(pairKey);
+        setNoteMissing({ key: pairKey, verdict });
+        return;
+      }
+      setNoteMissing(null);
+      if (secondMatch) {
+        const already = isMatchVerdict(group.pairs.find((p) => p.pair_key === pairKey)?.verdict);
+        // Already a match with its reason recorded: re-recording (a changed
+        // note, say) needs no second asking.
+        if (!(already && (notes[pairKey] ?? "").trim())) {
+          setActivePair(pairKey);
+          setPendingFail({ key: pairKey, verdict, replaceVersion });
+          return;
+        }
+      }
+      setPendingFail(null);
+      setClash(null);
       // Revising an outcome is not progress through the queue, so it does not
       // move on. A reviewer who went back to change a match wants to see the
       // superseded outcome they just created, not be moved off it.
       const isRevision = loaded.find((d) => d.pair_key === pairKey)?.decision != null;
       setActivePair(pairKey);
+      // Which decision this screen showed: the save is refused, not applied
+      // over it, if a colleague has decided since.
+      const expectedVersion =
+        replaceVersion ?? loaded.find((d) => d.pair_key === pairKey)?.decision_version;
       record.mutate(
-        { pairKey, verdict, notes: notes[pairKey] ?? "" },
+        { pairKey, verdict, notes: notes[pairKey] ?? "", expectedVersion },
         {
+          onError: (error) => {
+            const body = error instanceof ApiError ? (error.body as Record<string, unknown> | null) : null;
+            if (error instanceof ApiError && error.status === 409 && body?.code === "decision_changed") {
+              setClash({
+                pairKey,
+                verdict,
+                current: (body.current as Clash["current"]) ?? null,
+                currentVersion: Number(body.current_version ?? 0),
+              });
+            }
+          },
           onSuccess: () => {
             if (isRevision) return;
             // Every match is decided before the applicant is finished, so
@@ -631,7 +806,7 @@ export default function Review() {
         },
       );
     },
-    [group, loaded, record, notes, firstOpen, autoAdvance, advance],
+    [group, loaded, record, notes, firstOpen, autoAdvance, advance, otherFails],
   );
 
   // Keyboard review. Ignored while the reviewer is in a notes box.
@@ -654,6 +829,9 @@ export default function Review() {
           break;
         case "f":
           decide(activePair, "match");
+          break;
+        case "a":
+          decide(activePair, "policy");
           break;
         case "j":
         case "arrowdown":
@@ -689,12 +867,9 @@ export default function Review() {
 
   return (
     <>
-      <div className="row" style={{ marginBottom: 14 }}>
+      <div className="row page-head">
         <div>
           <h1>Review Matches</h1>
-          <p className="lede" style={{ marginBottom: 0 }}>
-            Outcomes are recorded as you make them. There is no save step.
-          </p>
         </div>
         <div className="spacer" />
 
@@ -720,20 +895,21 @@ export default function Review() {
         <ResultsDownload decided={decided} total={total} />
       </div>
 
-      <NewCycle />
+      <ClassifiedChangeNotice alerted={alerted} on={classifiedOnly} onToggle={applyClassifiedOnly} />
 
       <LatestUploadNotice changed={changed} on={latestOnly} onToggle={applyLatestOnly} />
 
-      <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card progress-card">
         <div className="card-head">
           <div className="row" style={{ gap: 12 }}>
             <strong>
-              Reviewed {decided} of {total} applicants
+              Reviewed {formatCount(decided)} of {formatCount(total)} applicants
             </strong>
             <Meter done={decided} total={total} />
             <span className="faint" style={{ fontSize: 12.5 }}>
-              an applicant is reviewed once every match has a Pass or Fail
-              &mdash; applicants with no match pass the check and are not counted
+              An applicant counts as reviewed when each of their matches is marked
+              Pass, Fail or Proceed as per policy. Applicants with no matches are
+              not counted.
             </span>
           </div>
           <div className="row" style={{ gap: 14 }}>
@@ -755,7 +931,8 @@ export default function Review() {
               <span className="dim">Next applicant when done</span>
             </label>
             <span className="faint mono" style={{ fontSize: 12 }}>
-              p pass &middot; f fail &middot; j/k move
+              P Pass &middot; F Fail &middot; A Proceed as per policy &middot; J/K
+              next/previous
             </span>
           </div>
         </div>
@@ -796,19 +973,34 @@ export default function Review() {
               )}
             </div>
           </div>
-          {changed.length > 0 && (
+          {(changed.length > 0 || alerted.length > 0) && (
             <div className="filters" role="group" aria-label="Filter by upload">
-              <button
-                type="button"
-                className={`filter-chip latest-chip${latestOnly ? " on" : ""}`}
-                aria-pressed={latestOnly}
-                onClick={() => applyLatestOnly(!latestOnly)}
-              >
-                <span className="change-tag change-new" aria-hidden="true">
-                  New
-                </span>
-                From latest upload <span className="count">{changed.length}</span>
-              </button>
+              {alerted.length > 0 && (
+                <button
+                  type="button"
+                  className={`filter-chip latest-chip${classifiedOnly ? " on" : ""}`}
+                  aria-pressed={classifiedOnly}
+                  onClick={() => applyClassifiedOnly(!classifiedOnly)}
+                >
+                  <span className="change-tag change-classified" aria-hidden="true">
+                    Changed
+                  </span>
+                  Classified entry changed <span className="count">{alerted.length}</span>
+                </button>
+              )}
+              {changed.length > 0 && (
+                <button
+                  type="button"
+                  className={`filter-chip latest-chip${latestOnly ? " on" : ""}`}
+                  aria-pressed={latestOnly}
+                  onClick={() => applyLatestOnly(!latestOnly)}
+                >
+                  <span className="change-tag change-new" aria-hidden="true">
+                    New
+                  </span>
+                  From latest upload <span className="count">{changed.length}</span>
+                </button>
+              )}
             </div>
           )}
           <ListFilterBar groups={scoped} filter={listFilter} onChange={applyListFilter} />
@@ -821,6 +1013,7 @@ export default function Review() {
 
         <section>
           {group && <OutcomeCard group={group} />}
+          {group && <ClassifiedLostPanel items={group.classified_lost} />}
           {loadError && <ErrorNotice error={loadError} />}
           {group?.unmatched && <UnmatchedCard applicant={group.unmatched} />}
           {group && group.pairs.length > 0 && (
@@ -831,6 +1024,7 @@ export default function Review() {
                   <div
                     key={summary.pair_key}
                     className="match"
+                    data-pair-key={summary.pair_key}
                     onClick={() => setActivePair(summary.pair_key)}
                   >
                     {group.pairs.length > 1 && (
@@ -842,16 +1036,57 @@ export default function Review() {
                       <p className="dim">Loading match...</p>
                     ) : (
                       <>
+                        {/* First, so it is seen before the comparison it changes. */}
+                        {detail.classified_change && (
+                          <ClassifiedChangePanel change={detail.classified_change} />
+                        )}
                         <PairCompare pair={detail} />
+                        {clash?.pairKey === summary.pair_key && (
+                          <DecisionClash
+                            clash={clash}
+                            busy={record.isPending}
+                            onKeep={() => {
+                              setClash(null);
+                              record.reset();
+                            }}
+                            onReplace={() =>
+                              decide(summary.pair_key, clash.verdict, false, clash.currentVersion)
+                            }
+                          />
+                        )}
                         <DecisionBar
                           pair={detail}
                           record={record}
                           notes={notes[summary.pair_key] ?? ""}
-                          onNotesChange={(value) =>
-                            setNotes((old) => ({ ...old, [summary.pair_key]: value }))
+                          onNotesChange={(value) => {
+                            setNotes((old) => ({ ...old, [summary.pair_key]: value }));
+                            if (value.trim() && noteMissing?.key === summary.pair_key) {
+                              setNoteMissing(null);
+                            }
+                          }}
+                          noteMissing={
+                            noteMissing?.key === summary.pair_key ? noteMissing.verdict : null
                           }
                           onDecide={(verdict) => decide(summary.pair_key, verdict)}
                           active={activePair === summary.pair_key}
+                          failCheck={
+                            pendingFail?.key === summary.pair_key
+                              ? {
+                                  verdict: pendingFail.verdict,
+                                  others: otherFails(summary.pair_key),
+                                }
+                              : null
+                          }
+                          onConfirmFail={() =>
+                            pendingFail &&
+                            decide(
+                              summary.pair_key,
+                              pendingFail.verdict,
+                              true,
+                              pendingFail.replaceVersion,
+                            )
+                          }
+                          onCancelFail={() => setPendingFail(null)}
                         />
                       </>
                     )}
@@ -863,12 +1098,14 @@ export default function Review() {
           {!groups.length && (
             <div className="card">
               <p className="empty">
-                Nothing flagged in this run. Nothing to review.
+                No matches found. There is nothing to review.
               </p>
             </div>
           )}
         </section>
       </div>
+
+      {FEATURE_NEW_ROUND && <NewCycle />}
     </>
   );
 }

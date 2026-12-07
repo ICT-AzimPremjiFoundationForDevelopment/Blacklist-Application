@@ -409,11 +409,13 @@ class Record:
     mother: NamePart = field(default_factory=lambda: NamePart(raw=""))
     mobile: MobilePart = field(default_factory=lambda: MobilePart(raw=""))
     gender: str | None = None
-    # Classified-list side only: "black" or "blue". None on the applicant side.
+    # Classified-list side only: "black" or "grey". None on the applicant side.
     list_type: str | None = None
     # Classified-list side only: who listed the student, when and why (see
     # LISTING_FIELDS). Shown to the reviewer; never part of the score.
     listing: dict = field(default_factory=dict)
+    # Classified-list side only: PROFILE_FIELDS. Stored, nothing more.
+    profile: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)
     record_id: int | None = None
 
@@ -465,7 +467,7 @@ def normalise_gender(raw) -> str | None:
     return None
 
 
-LIST_TYPES = ("black", "blue")
+LIST_TYPES = ("black", "grey")
 
 # What the classified file says about each listing, beyond the person: field
 # key and the heading it is shown under. Read from the classified file only.
@@ -480,6 +482,24 @@ LISTING_FIELDS: tuple[tuple[str, str], ...] = (
     ("campus", "Campus"),
 )
 LISTING_KEYS = tuple(key for key, _ in LISTING_FIELDS)
+
+# More about the listed student, from the classified file only. Stored with the
+# record and nothing else: not scored, not shown to reviewers, and not part of
+# the scoring fingerprint (pipeline.scoring_basis), so adding or changing them
+# sends nobody back to be scored. Kept so a future scoring change can use them.
+PROFILE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("first_name", "First Name"),
+    ("middle_name", "Middle Name"),
+    ("last_name", "Last Name"),
+    ("personal_email", "Personal Mail ID"),
+    ("enrolled_program", "Enrolled Program"),
+    ("mentor", "Mentor"),
+    ("father_mobile", "Father's Number"),
+    ("father_email", "Father's Mail ID"),
+    ("mother_mobile", "Mother's Number"),
+    ("mother_email", "Mother's Mail ID"),
+)
+PROFILE_KEYS = tuple(key for key, _ in PROFILE_FIELDS)
 
 
 def normalise_listing_value(raw) -> str | None:
@@ -500,11 +520,15 @@ def normalise_listing_value(raw) -> str | None:
 
 
 def normalise_list_type(raw) -> str:
-    """Black or Blue. Anything that is not plainly Blue -- a blank cell, a
+    """Black or Grey. Anything that is not plainly Grey -- a blank cell, a
     typo -- is treated as Black, the stricter of the two, so an unlabelled
-    record is never quietly given the lighter treatment."""
+    record is never quietly given the lighter treatment.
+
+    "Gray" is the same list, and so is "Blue": the Greylist's earlier name,
+    still accepted so classified files written before the rename read the
+    same as they always did."""
     text = str(raw or "").strip().lower()
-    return "blue" if text.startswith("blue") else "black"
+    return "grey" if text.startswith(("grey", "gray", "blue")) else "black"
 
 
 def normalise_key(raw) -> str | None:
@@ -529,13 +553,21 @@ def build_record(
     and on the list side list_type."""
     cfg = cfg or MatchConfig()
     known = {"name", "father", "mother", "dob", "mobile", "gender", "id", "list_type"}
+    profile: dict = {}
     if side == "list":
-        known |= set(LISTING_KEYS)
+        known |= set(LISTING_KEYS) | set(PROFILE_KEYS)
+        profile = {key: normalise_listing_value(row.get(key)) for key in PROFILE_KEYS}
+    name = row.get("name")
+    if side == "list" and not normalise_listing_value(name):
+        # Matching is on the full name. A file with no full name for this
+        # student falls back to the parts, in order.
+        parts = [profile.get(k) for k in ("first_name", "middle_name", "last_name")]
+        name = " ".join(p for p in parts if p) or name
     return Record(
         side=side,
         source_row=source_row,
         source_key=normalise_key(row.get("id")),
-        name=normalise_name(row.get("name"), cfg),
+        name=normalise_name(name, cfg),
         father=normalise_name(row.get("father"), cfg),
         mother=normalise_name(row.get("mother"), cfg),
         dob=normalise_dob(row.get("dob"), cfg),
@@ -545,5 +577,6 @@ def build_record(
         listing={key: normalise_listing_value(row.get(key)) for key in LISTING_KEYS}
         if side == "list"
         else {},
+        profile=profile,
         extra={k: v for k, v in row.items() if k not in known},
     )

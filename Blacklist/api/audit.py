@@ -21,7 +21,7 @@ from .models import AuditLog
 
 def record(
     db: DbSession,
-    request: Request,
+    request: Request | None,
     action: str,
     *,
     principal: Principal | None = None,
@@ -39,8 +39,13 @@ def record(
             target_kind=target_kind,
             target_id=None if target_id is None else str(target_id),
             outcome=outcome,
-            ip=_client_ip(request),
-            user_agent=(request.headers.get("user-agent") or "")[:512] or None,
+            # No request: a command run on the server (python -m api.cycle).
+            ip=_client_ip(request) if request else None,
+            user_agent=(
+                (request.headers.get("user-agent") or "")[:512] or None
+                if request
+                else "command line"
+            ),
             detail_json=json.dumps(detail, default=str) if detail else None,
         )
     )

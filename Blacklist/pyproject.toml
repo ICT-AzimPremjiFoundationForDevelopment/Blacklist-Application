@@ -16,6 +16,9 @@ dependencies = [
     "pandas>=2.2",
     "openpyxl>=3.1",
     "rapidfuzz>=3.10",
+    # The IST time zone on machines without a system zone database (Windows,
+    # slim containers). See namematch/clock.py.
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

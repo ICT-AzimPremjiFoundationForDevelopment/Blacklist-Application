@@ -17,17 +17,21 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from . import clock
+
 # list_type sits before name so a header like "Blacklist name" is never read as
 # the person's name: its patterns are tight enough that it only takes a
-# column that is plainly the Black / Blue classification.
+# column that is plainly the Black / Grey classification.
 CANONICAL = ("id", "list_type", "name", "father", "mother", "dob", "mobile", "gender")
 
 # Header patterns, checked in order. First match wins per canonical field.
 _PATTERNS: dict[str, tuple[str, ...]] = {
     # Not "category": on admission sheets that is the reservation category.
     "list_type": (
-        r"^(list|list.?type|classified.?list|classification)$",
-        r"^(black|blue).*list$",  # Blacklist / Bluelist, Black or Blue list
+        r"^(list|list.?type|listing[\s_.-]*type|classified.?list|classification)$",
+        # Blacklist / Greylist, Black or Grey list. Bluelist is the Greylist's
+        # earlier name, still accepted so older classified files read the same.
+        r"^(black|grey|gray|blue).*list$",
     ),
     "id": (
         # Checked first: on an admission file this is the applicant's identity
@@ -71,6 +75,10 @@ _PATTERNS: dict[str, tuple[str, ...]] = {
 # Matched before the person's fields, so "SPOC ID" is never taken for the
 # record's ID, and only when reading a classified file: on an admission file a
 # "Comments" column is just an extra column.
+_POSS = r"(['\u2019]?s)?"  # father, fathers, father's
+_PHONE = r"(mobile|phone|contact|number|no\.?)([\s_.-]*(number|no\.?))?"
+_EMAIL = r"(e-?mail|mail)([\s_.-]*(id|address))?"
+
 _LISTING_PATTERNS: dict[str, tuple[str, ...]] = {
     "spoc_reference": (r"^spoc([\s_.-]*(ref(erence)?|id|no\.?|number|name))*$",),
     "created_by": (r"^(created|added|listed|entered)[\s_.-]*by$",),
@@ -86,7 +94,24 @@ _LISTING_PATTERNS: dict[str, tuple[str, ...]] = {
     "reason": (r"^reasons?([\s_.-]*for[\s_.-]*\w+)?$",),
     "comments": (r"^(comments?|remarks?)$",),
     "campus": (r"^campus([\s_.-]*name)?$",),
+    # About the student, stored only (normalise.PROFILE_FIELDS). Here, before
+    # the person's fields, so "First Name" is never taken for the full name,
+    # "Father's Number" for the father's name, or "Personal Mail ID" for the ID.
+    "first_name": (r"^first[\s_.-]*name$",),
+    "middle_name": (r"^middle[\s_.-]*name$",),
+    "last_name": (r"^(last[\s_.-]*name|surname)$",),
+    "personal_email": (rf"^(personal|student)?[\s_.-]*{_EMAIL}$",),
+    "enrolled_program": (r"^(enrolled[\s_.-]*)?(program|programme|course)$",),
+    "mentor": (r"^mentor([\s_.-]*name)?$",),
+    "father_mobile": (rf"^father{_POSS}[\s_.-]*{_PHONE}$",),
+    "father_email": (rf"^father{_POSS}[\s_.-]*{_EMAIL}$",),
+    "mother_mobile": (rf"^mother{_POSS}[\s_.-]*{_PHONE}$",),
+    "mother_email": (rf"^mother{_POSS}[\s_.-]*{_EMAIL}$",),
 }
+
+# A classified file's student mobile may be headed just "Number". Tried last,
+# once every other number column has been claimed above.
+_LISTING_MOBILE = (r"^number$",)
 
 
 def _clean_header(value) -> str:
@@ -112,6 +137,8 @@ def detect_columns(
         taken.add(col)
 
     patterns = {**(_LISTING_PATTERNS if listing else {}), **_PATTERNS}
+    if listing:
+        patterns["mobile"] = _PATTERNS["mobile"] + _LISTING_MOBILE
     for field in patterns:
         if field in mapping:
             continue
@@ -129,7 +156,9 @@ def detect_columns(
                 taken.add(hit)
                 break
 
-    if "name" not in mapping:
+    # A classified file may give the name only in parts; build_record joins them.
+    has_parts = listing and any(k in mapping for k in ("first_name", "last_name"))
+    if "name" not in mapping and not has_parts:
         raise ValueError(
             f"could not find a name column in {columns}. Pass --name-col explicitly."
         )
@@ -230,7 +259,8 @@ LEGEND = [
     ("How to use this workbook", ""),
     ("", ""),
     ("1.", "One row per candidate pair. Work through Strong, then Medium, then Low."),
-    ("2.", "Fill the 'decision' column from the dropdown: match / not_match / unsure."),
+    ("2.", "Fill the 'decision' column from the dropdown: match (Fail) / not_match (Pass) / "
+           "policy (Proceed as per policy) / unsure."),
     ("3.", "Put your name in 'reviewer' and anything useful in 'notes'."),
     ("4.", "Save the file, then run:  namematch import-decisions <this file>"),
     ("", ""),
@@ -245,8 +275,8 @@ LEGEND = [
     ("", ""),
     ("Column", "Meaning"),
     ("pair_key", "Stable identity for the pair. Do not edit -- decisions are keyed on it."),
-    ("bucket", "strong >= 85, medium 60-84, low 45-59. Calibrate these to your data."),
-    ("list_type", "Which classified list the matched record is on: black or blue."),
+    ("bucket", "strong (High) above 75, medium above 60 up to 75, low 45 up to 60."),
+    ("list_type", "Which classified list the matched record is on: black or grey."),
     ("total", "Weighted score out of 100, after the coverage confidence factor."),
     ("coverage", "Share of the evidence we could actually compare. 1.00 means all five"),
     ("", "fields were present on both sides; 0.52 means only name and DOB were."),
@@ -356,11 +386,11 @@ def write_review_workbook(rows: list, path: str | Path, run_id: int) -> Path:
 
             validation = DataValidation(
                 type="list",
-                formula1='"match,not_match,unsure"',
+                formula1='"match,not_match,policy,unsure"',
                 allow_blank=True,
                 showErrorMessage=True,
                 errorTitle="Invalid decision",
-                error="Choose match, not_match or unsure.",
+                error="Choose match, not_match, policy or unsure.",
             )
             sheet.add_data_validation(validation)
             validation.add(f"{decision_letter}2:{decision_letter}{last}")
@@ -427,7 +457,8 @@ def _outcome_about(title: str, run_id: int | str, count: int, produced: str, not
             "workbook, not this one.",
         ),
         ("", ""),
-        ("verdict", "match / not_match / unsure, as recorded by the reviewer."),
+        ("verdict", "match (Fail) / not_match (Pass) / policy (Proceed as per policy: a match, "
+                    "decided outside the application) / unsure, as recorded by the reviewer."),
         ("reviewer", "Who recorded it."),
         ("decided_at", "When it was recorded."),
         ("total", "Weighted score out of 100, after the coverage confidence factor."),
@@ -457,7 +488,7 @@ def write_outcomes_workbook(
     nothing, since import-decisions reads the review export.
     """
     path = Path(path)
-    produced = _dt.datetime.now().isoformat(timespec="seconds")
+    produced = clock.now_text()
 
     names = [name for name, _ in OUTCOME_COLUMNS]
     frame = pd.DataFrame(
@@ -549,7 +580,9 @@ def read_decisions(path: str | Path) -> list[dict]:
                 verdict = "match"
             if verdict in {"no", "n", "false", "notmatch"}:
                 verdict = "not_match"
-            if verdict not in {"match", "not_match", "unsure"}:
+            if verdict in {"proceed_as_per_policy", "as_per_policy"}:
+                verdict = "policy"
+            if verdict not in {"match", "not_match", "policy", "unsure"}:
                 raise ValueError(
                     f"{sheet_name}: unrecognised decision {verdict!r} for pair "
                     f"{row.get('pair_key')}"
